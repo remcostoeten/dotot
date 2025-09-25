@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+
+# {SCRIPT_NAME} CLI Wrapper
+# Entry point for {SCRIPT_NAME} operations
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(dirname "$SCRIPT_DIR")"
+SCRIPT_MODULE_DIR="$DOTFILES_DIR/scripts/{SCRIPT_NAME}"
+
+# Source shared helpers
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+# Check if script logic exists
+if [[ ! -f "$SCRIPT_MODULE_DIR/{SCRIPT_NAME}-logic" ]]; then
+    log_error "{SCRIPT_NAME} logic not found at: $SCRIPT_MODULE_DIR/{SCRIPT_NAME}-logic"
+    exit 1
+fi
+
+# Source the script logic
+source "$SCRIPT_MODULE_DIR/{SCRIPT_NAME}-logic"
+
+function show_usage() {
+    if [[ -f "$SCRIPT_MODULE_DIR/{SCRIPT_NAME}-help" ]]; then
+        source "$SCRIPT_MODULE_DIR/{SCRIPT_NAME}-help"
+        print_{SCRIPT_NAME}_help
+    else
+        echo "Usage: {BIN_NAME} [COMMAND] [OPTIONS]"
+        echo ""
+        echo "Commands:"
+        echo "  example   Example command"
+        echo "  help      Show this help message"
+    fi
+}
+
+# Main command dispatcher
+case "${1:-help}" in
+    "example")
+        main_operation "example" "${@:2}"
+        ;;
+    "help"|"--help"|"-h")
+        show_usage
+        ;;
+    *)
+        log_error "Unknown command: $1"
+        echo ""
+        show_usage
+        exit 1
+        ;;
+esac

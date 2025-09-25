@@ -1,0 +1,108 @@
+#!/usr/bin/env tsx
+
+/**
+ * {SCRIPT_NAME} Logic Module
+ * Core functionality for {SCRIPT_NAME}
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
+
+// Configuration
+const CONFIG_FILE = path.join(process.env.HOME || '~', '.config', '{SCRIPT_NAME}.json');
+
+interface TConfig {
+    example_setting: string;
+    debug: boolean;
+}
+
+const DEFAULT_CONFIG: TConfig = {
+    example_setting: 'default_value',
+    debug: false
+};
+
+class {SCRIPT_NAME_PASCAL} {
+    private config: TConfig;
+
+    constructor() {
+        this.config = this.loadConfig();
+    }
+
+    private loadConfig(): TConfig {
+        try {
+            if (fs.existsSync(CONFIG_FILE)) {
+                const data = fs.readFileSync(CONFIG_FILE, 'utf8');
+                return { ...DEFAULT_CONFIG, ...JSON.parse(data) };
+            } else {
+                this.createDefaultConfig();
+                return DEFAULT_CONFIG;
+            }
+        } catch (error) {
+            console.warn(`Warning: Could not load config: ${error}`);
+            return DEFAULT_CONFIG;
+        }
+    }
+
+    private createDefaultConfig(): void {
+        try {
+            const configDir = path.dirname(CONFIG_FILE);
+            if (!fs.existsSync(configDir)) {
+                fs.mkdirSync(configDir, { recursive: true });
+            }
+            fs.writeFileSync(CONFIG_FILE, JSON.stringify(DEFAULT_CONFIG, null, 2));
+            console.log(`Created default config: ${CONFIG_FILE}`);
+        } catch (error) {
+            console.warn(`Warning: Could not create config file: ${error}`);
+        }
+    }
+
+    private logInfo(message: string): void {
+        console.log(`[INFO] ${message}`);
+    }
+
+    private logError(message: string): void {
+        console.error(`[ERROR] ${message}`);
+    }
+
+    private logSuccess(message: string): void {
+        console.log(`[SUCCESS] ${message}`);
+    }
+
+    public mainOperation(operation: string, ...args: string[]): number {
+        this.logInfo(`Executing {SCRIPT_NAME} operation: ${operation}`);
+
+        switch (operation) {
+            case 'example':
+                return this.handleExample(...args);
+            default:
+                this.logError(`Unknown operation: ${operation}`);
+                return 1;
+        }
+    }
+
+    private handleExample(...args: string[]): number {
+        this.logInfo('This is an example operation');
+        this.logSuccess('Example completed successfully');
+        return 0;
+    }
+}
+
+function main() {
+    const args = process.argv.slice(2);
+    
+    if (args.length < 1) {
+        console.log('Usage: tsx {SCRIPT_NAME}-logic <operation> [args]');
+        process.exit(1);
+    }
+
+    const script = new {SCRIPT_NAME_PASCAL}();
+    const [operation, ...operationArgs] = args;
+    
+    const exitCode = script.mainOperation(operation, ...operationArgs);
+    process.exit(exitCode);
+}
+
+if (require.main === module) {
+    main();
+}

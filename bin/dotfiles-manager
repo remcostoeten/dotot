@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+
+# Dotfiles Manager CLI
+# Interactive tool for managing dotfiles, scripts, and configurations
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(dirname "$SCRIPT_DIR")"
+MANAGER_DIR="$DOTFILES_DIR/scripts/dotfiles-manager"
+
+# Source shared helpers
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+# Check if Dotfiles Manager logic exists
+if [[ ! -f "$MANAGER_DIR/dotfiles-manager-logic" ]]; then
+    log_error "Dotfiles Manager logic not found at: $MANAGER_DIR/dotfiles-manager-logic"
+    exit 1
+fi
+
+function show_usage() {
+    if [[ -f "$MANAGER_DIR/dotfiles-manager-help" ]]; then
+        source "$MANAGER_DIR/dotfiles-manager-help"
+    else
+        echo ""
+        echo "╭─────────────────────────────────────────────────────────────────╮"
+        echo "│                 $(tput bold)$(tput setaf 6)Dotfiles Manager v1.0.0$(tput sgr0)                         │"
+        echo "╰─────────────────────────────────────────────────────────────────╯"
+        echo ""
+        echo "$(tput setaf 4)Description:$(tput sgr0) Interactive management tool for your dotfiles ecosystem"
+        echo ""
+        echo "$(tput setaf 4)Usage:$(tput sgr0) dotfiles-manager [OPTIONS]"
+        echo ""
+        echo "$(tput setaf 6)💡 Type $(tput bold)dotfiles-manager$(tput sgr0)$(tput setaf 6) to get started!$(tput sgr0)"
+        echo ""
+    fi
+}
+
+# Main command dispatcher
+case "${1:-}" in
+    "--help"|"-h"|"help")
+        show_usage
+        ;;
+    "")
+        # Run interactive manager
+        source "$MANAGER_DIR/dotfiles-manager-logic"
+        ;;
+    *)
+        log_error "Unknown option: $1"
+        echo ""
+        show_usage
+        exit 1
+        ;;
+esac

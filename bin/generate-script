@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+
+# Script Generator CLI Wrapper
+# This script provides a unified interface for generating new scripts
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(dirname "$SCRIPT_DIR")"
+GENERATOR_DIR="$DOTFILES_DIR/scripts/script-generator"
+
+# Source shared helpers
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+# Check if Script Generator logic exists
+if [[ ! -f "$GENERATOR_DIR/script-generator-logic" ]]; then
+    log_error "Script Generator logic not found at: $GENERATOR_DIR/script-generator-logic"
+    exit 1
+fi
+
+function show_usage() {
+    echo ""
+    echo "╭─────────────────────────────────────────────────────────────────╮"
+    echo "│                 $(tput bold)$(tput setaf 6)Script Generator v0.1.0$(tput sgr0)                         │"
+    echo "╰─────────────────────────────────────────────────────────────────╯"
+    echo ""
+    echo "$(tput setaf 4)Description:$(tput sgr0) Interactive tool for generating standardized scripts"
+    echo ""
+    echo "$(tput setaf 4)Usage:$(tput sgr0) generate-script [OPTIONS]"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) COMMANDS $(tput sgr0)$(tput setaf 3)───────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "(default)" "Interactive generation" "Create new scripts interactively"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--list, -l" "List generated scripts" "Show previously created scripts"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--help, -h" "Show this help" "Display help information"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) SUPPORTED LANGUAGES $(tput sgr0)$(tput setaf 3)─────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "bash" "Shell scripting" "Functional Bash with error handling"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 3)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "python" "Python 3" "Object-oriented with JSON config"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "typescript" "TypeScript" "Type-safe with modern syntax"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "javascript" "JavaScript/Node.js" "Modern ES6+ compatible"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) INTERACTIVE PROMPTS $(tput sgr0)$(tput setaf 3)────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-20s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Script Name" "kebab-case name (e.g., my-awesome-tool)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-20s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Bin Command" "CLI command name (e.g., mytool)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-20s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Language" "Programming language from above list"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-20s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Config File" "Whether to include JSON configuration"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) EXAMPLES $(tput sgr0)$(tput setaf 3)───────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%s$(tput sgr0)\\n" "generate-script"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 7)%s$(tput sgr0)\\n" "  ↳ Start interactive script generation"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%s$(tput sgr0)\\n" "generate-script --list"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 7)%s$(tput sgr0)\\n" "  ↳ View all previously generated scripts"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) GENERATED STRUCTURE $(tput sgr0)$(tput setaf 3)──────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)Each generated script creates:$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)   $(tput setaf 6)scripts/{script-name}/$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)     $(tput setaf 6)├── {script-name}-logic$(tput sgr0)        $(tput setaf 4)→ Core functionality$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)     $(tput setaf 6)├── {script-name}-help$(tput sgr0)         $(tput setaf 4)→ Help system$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)     $(tput setaf 6)└── config.json$(tput sgr0)                $(tput setaf 4)→ Configuration (optional)$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)   $(tput setaf 6)bin/{bin-name}$(tput sgr0)                     $(tput setaf 4)→ CLI executable$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 6)🚀 Ready to create your next epic script?$(tput sgr0)"
+    echo "$(tput setaf 6)💡 All generated scripts follow the same architecture patterns$(tput sgr0)"
+    echo "$(tput setaf 6)🎯 Type $(tput bold)generate-script$(tput sgr0)$(tput setaf 6) to get started!$(tput sgr0)"
+    echo ""
+}
+
+function list_templates() {
+    echo ""
+    echo "╭─────────────────────────────────────────────────────────────────╮"
+    echo "│                $(tput bold)$(tput setaf 6)Available Templates$(tput sgr0)                     │"
+    echo "╰─────────────────────────────────────────────────────────────────╯"
+    echo ""
+    
+    if [[ -d "$GENERATOR_DIR/templates" ]]; then
+        echo "$(tput setaf 3)┌─$(tput bold) SUPPORTED LANGUAGES $(tput sgr0)$(tput setaf 3)─────────────────────────────────────────$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0)"
+        
+        local template_count=0
+        for template in "$GENERATOR_DIR/templates"/*; do
+            if [[ -d "$template" ]]; then
+                local template_name=$(basename "$template")
+                local description
+                
+                case "$template_name" in
+                    "bash") 
+                        description="Functional shell scripting with error handling"
+                        printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)✓$(tput sgr0) $(tput bold)$(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\n" "$template_name" "$description"
+                        ;;
+                    "python")
+                        description="Object-oriented Python with JSON config"
+                        printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 3)✓$(tput sgr0) $(tput bold)$(tput setaf 3)%-12s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\n" "$template_name" "$description"
+                        ;;
+                    "typescript")
+                        description="Type-safe TypeScript with modern syntax"
+                        printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)✓$(tput sgr0) $(tput bold)$(tput setaf 4)%-12s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\n" "$template_name" "$description"
+                        ;;
+                    "javascript")
+                        description="Modern JavaScript/Node.js compatible"
+                        printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)✓$(tput sgr0) $(tput bold)$(tput setaf 5)%-12s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\n" "$template_name" "$description"
+                        ;;
+                    *)
+                        printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 6)✓$(tput sgr0) $(tput bold)$(tput setaf 6)%-12s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\n" "$template_name" "Custom template"
+                        ;;
+                esac
+                template_count=$((template_count + 1))
+            fi
+        done
+        
+        echo "$(tput setaf 3)│$(tput sgr0)"
+        echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+        echo ""
+        echo "$(tput setaf 6)💡 Total templates available: $(tput bold)$template_count$(tput sgr0)"
+        echo "$(tput setaf 6)🚀 Run $(tput bold)generate-script$(tput sgr0)$(tput setaf 6) to create a new script!$(tput sgr0)"
+        
+    else
+        echo "$(tput setaf 3)┌─$(tput bold) STATUS $(tput sgr0)$(tput setaf 3)────────────────────────────────────────────────────────$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 1)✗ No templates found$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)Template directory: $(tput setaf 6)$GENERATOR_DIR/templates$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0)"
+        echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    fi
+    echo ""
+}
+
+# Main command dispatcher
+case "${1:-}" in
+    "--help"|"-h"|"help")
+        show_usage
+        ;;
+    "--list"|"-l"|"list")
+        list_templates
+        ;;
+    "")
+        # Run interactive generator
+        source "$GENERATOR_DIR/script-generator-logic"
+        ;;
+    *)
+        log_error "Unknown option: $1"
+        echo ""
+        show_usage
+        exit 1
+        ;;
+esac

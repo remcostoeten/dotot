@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+
+# Docker Manager Help Menu
+# Provides colorized help and architecture information
+
+set -euo pipefail
+
+# Load shared helpers
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(cd "$SCRIPT_DIR/../../" && pwd)"
+
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+function print_docker_help() {
+    echo ""
+    echo "╭─────────────────────────────────────────────────────────────────╮"
+    echo "│                   $(tput bold)$(tput setaf 6)Docker Manager v1.0$(tput sgr0)                    │"
+    echo "╰─────────────────────────────────────────────────────────────────╯"
+    echo ""
+    echo "$(tput setaf 4)Description:$(tput sgr0) Unified Docker management interface"
+    echo ""
+    echo "$(tput setaf 4)Usage:$(tput sgr0) docker-manager [COMMAND] [OPTIONS]"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) COMMANDS $(tput sgr0)$(tput setaf 3)───────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "list, ls" "List containers" "Show running containers"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "start" "Start service/container" "Start a Docker service"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "stop" "Stop service/container" "Stop a Docker service"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "logs" "Show container logs" "View service logs"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "cleanup" "Clean Docker resources" "Remove unused containers/images"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "info" "System information" "Show Docker system info"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "help" "Show this help" "Display help information"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) OPTIONS $(tput sgr0)$(tput setaf 3)────────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-15s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--all, -a" "Show all containers (including stopped)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-15s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--format, -f" "Output format: table|json|simple"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-15s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--lines, -n" "Number of log lines to show"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-15s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--follow, -f" "Follow log output"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-15s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--force" "Skip confirmation prompts"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-15s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--until" "Filter by age (e.g., 24h, 7d)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) EXAMPLES $(tput sgr0)$(tput setaf 3)───────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%s$(tput sgr0)\\n" "docker-manager list --all"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%s$(tput sgr0)\\n" "docker-manager start nginx"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%s$(tput sgr0)\\n" "docker-manager logs app --follow"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%s$(tput sgr0)\\n" "docker-manager cleanup --force --until 48h"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) ARCHITECTURE $(tput sgr0)$(tput setaf 3)─────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)Script Structure:$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)   $(tput setaf 6)bin/docker-manager$(tput sgr0)                    $(tput setaf 4)→ CLI wrapper$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)   $(tput setaf 6)scripts/docker-manager/$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)     $(tput setaf 6)├── docker-manager-logic$(tput sgr0)          $(tput setaf 4)→ Core functions$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)     $(tput setaf 6)└── docker-manager-help$(tput sgr0)           $(tput setaf 4)→ This help menu$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)   $(tput setaf 6)scripts/_shared/helpers.sh$(tput sgr0)          $(tput setaf 4)→ Shared utilities$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)Configuration:$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)   $(tput setaf 6)~/.config/docker-manager.json$(tput sgr0)       $(tput setaf 4)→ User settings$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 6)💡 Configuration file will be created automatically on first use$(tput sgr0)"
+    echo "$(tput setaf 6)🔧 Supports both docker-compose and standalone containers$(tput sgr0)"
+    echo "$(tput setaf 6)📝 Logs available at ~/.config/docker-manager.json for customization$(tput sgr0)"
+    echo ""
+}
+
+function print_architecture_only() {
+    echo ""
+    echo "$(tput setaf 4)Docker Manager Architecture:$(tput sgr0)"
+    echo ""
+    echo "$(tput setaf 6)bin/docker-manager$(tput sgr0)                        $(tput setaf 4)(CLI Entry Point)$(tput sgr0)"
+    echo "$(tput setaf 3)├──$(tput sgr0) Argument parsing and validation"
+    echo "$(tput setaf 3)├──$(tput sgr0) Sources shared helpers and logic"
+    echo "$(tput setaf 3)└──$(tput sgr0) Dispatches to appropriate functions"
+    echo ""
+    echo "$(tput setaf 6)scripts/docker-manager/$(tput sgr0)"
+    echo "$(tput setaf 3)├──$(tput sgr0) $(tput setaf 6)docker-manager-logic$(tput sgr0)           $(tput setaf 4)(Core Functions)$(tput sgr0)"
+    echo "$(tput setaf 3)│   ├──$(tput sgr0) list_containers()"
+    echo "$(tput setaf 3)│   ├──$(tput sgr0) start_service()"
+    echo "$(tput setaf 3)│   ├──$(tput sgr0) stop_service()"
+    echo "$(tput setaf 3)│   ├──$(tput sgr0) show_logs()"
+    echo "$(tput setaf 3)│   └──$(tput sgr0) cleanup_dangling()"
+    echo "$(tput setaf 3)└──$(tput sgr0) $(tput setaf 6)docker-manager-help$(tput sgr0)            $(tput setaf 4)(Help System)$(tput sgr0)"
+    echo "    $(tput setaf 3)└──$(tput sgr0) print_docker_help()"
+    echo ""
+    echo "$(tput setaf 6)scripts/_shared/helpers.sh$(tput sgr0)              $(tput setaf 4)(Shared Utilities)$(tput sgr0)"
+    echo "$(tput setaf 3)├──$(tput sgr0) Color and logging functions"
+    echo "$(tput setaf 3)├──$(tput sgr0) JSON configuration parsing"
+    echo "$(tput setaf 3)└──$(tput sgr0) User input validation"
+    echo ""
+}

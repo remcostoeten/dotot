@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+
+# Docker Manager CLI Wrapper
+# This script provides a unified interface for Docker management operations
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(dirname "$SCRIPT_DIR")"
+DOCKER_MANAGER_DIR="$DOTFILES_DIR/scripts/docker-manager"
+
+# Source shared helpers
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+# Check if Docker Manager logic exists
+if [[ ! -f "$DOCKER_MANAGER_DIR/docker-manager-logic" ]]; then
+    log_error "Docker Manager logic not found at: $DOCKER_MANAGER_DIR/docker-manager-logic"
+    exit 1
+fi
+
+# Source the Docker Manager logic
+source "$DOCKER_MANAGER_DIR/docker-manager-logic"
+
+function show_usage() {
+    if [[ -f "$DOCKER_MANAGER_DIR/docker-manager-help" ]]; then
+        source "$DOCKER_MANAGER_DIR/docker-manager-help"
+        print_docker_help
+    else
+        echo "Usage: docker-manager [COMMAND] [OPTIONS]"
+        echo ""
+        echo "Commands:"
+        echo "  list      List all containers"
+        echo "  start     Start a service/container"
+        echo "  stop      Stop a service/container"
+        echo "  logs      Show container logs"
+        echo "  cleanup   Clean up dangling containers and images"
+        echo "  help      Show this help message"
+    fi
+}
+
+# Main command dispatcher
+case "${1:-interactive}" in
+    "interactive"|"")
+        # Run interactive mode when no arguments or 'interactive' is specified
+        interactive_mode
+        ;;
+    "list"|"ls")
+        list_containers "${@:2}"
+        ;;
+    "start")
+        if [[ $# -lt 2 ]]; then
+            log_error "Usage: docker-manager start <service_name>"
+            exit 1
+        fi
+        start_service "${@:2}"
+        ;;
+    "stop")
+        if [[ $# -lt 2 ]]; then
+            log_error "Usage: docker-manager stop <service_name>"
+            exit 1
+        fi
+        stop_service "${@:2}"
+        ;;
+    "logs")
+        if [[ $# -lt 2 ]]; then
+            log_error "Usage: docker-manager logs <service_name>"
+            exit 1
+        fi
+        show_logs "${@:2}"
+        ;;
+    "cleanup")
+        cleanup_dangling "${@:2}"
+        ;;
+    "info")
+        show_system_info "${@:2}"
+        ;;
+    "help"|"--help"|"-h")
+        show_usage
+        ;;
+    *)
+        log_error "Unknown command: $1"
+        echo ""
+        show_usage
+        exit 1
+        ;;
+esac

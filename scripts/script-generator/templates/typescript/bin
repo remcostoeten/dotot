@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+
+# {SCRIPT_NAME} CLI Wrapper (TypeScript)
+# Entry point for {SCRIPT_NAME} operations
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(dirname "$SCRIPT_DIR")"
+SCRIPT_MODULE_DIR="$DOTFILES_DIR/scripts/{SCRIPT_NAME}"
+
+# Source shared helpers
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+# Check if TypeScript script logic exists
+if [[ ! -f "$SCRIPT_MODULE_DIR/{SCRIPT_NAME}-logic" ]]; then
+    log_error "{SCRIPT_NAME} logic not found at: $SCRIPT_MODULE_DIR/{SCRIPT_NAME}-logic"
+    exit 1
+fi
+
+function show_usage() {
+    if [[ -f "$SCRIPT_MODULE_DIR/{SCRIPT_NAME}-help" ]]; then
+        tsx "$SCRIPT_MODULE_DIR/{SCRIPT_NAME}-help"
+    else
+        echo "Usage: {BIN_NAME} [COMMAND] [OPTIONS]"
+        echo ""
+        echo "Commands:"
+        echo "  example   Example command"
+        echo "  help      Show this help message"
+    fi
+}
+
+function check_tsx() {
+    if ! command -v tsx &> /dev/null; then
+        log_error "tsx (TypeScript executor) is required but not installed"
+        log_info "Install with: npm install -g tsx"
+        return 1
+    fi
+}
+
+# Main command dispatcher  
+case "${1:-help}" in
+    "example")
+        if check_tsx; then
+            tsx "$SCRIPT_MODULE_DIR/{SCRIPT_NAME}-logic" "example" "${@:2}"
+        fi
+        ;;
+    "help"|"--help"|"-h")
+        show_usage
+        ;;
+    *)
+        log_error "Unknown command: $1"
+        echo ""
+        show_usage
+        exit 1
+        ;;
+esac

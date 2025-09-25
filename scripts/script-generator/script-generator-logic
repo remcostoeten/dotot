@@ -1,0 +1,382 @@
+#!/usr/bin/env bash
+
+# Interactive Script Generator
+# Creates standardized scripts from templates
+
+set -euo pipefail
+
+# Load shared helpers
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(cd "$SCRIPT_DIR/../../" && pwd)"
+
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+# Configuration
+TEMPLATES_DIR="$SCRIPT_DIR/templates"
+SCRIPTS_DIR="$DOTFILES_DIR/scripts"
+BIN_DIR="$DOTFILES_DIR/bin"
+LOG_FILE="$HOME/.local/share/generated-scripts.txt"
+
+function ensure_log_dir() {
+    local log_dir
+    log_dir=$(dirname "$LOG_FILE")
+    mkdir -p "$log_dir"
+}
+
+function log_generated_script() {
+    local script_name="$1"
+    local bin_name="$2"
+    local language="$3"
+    local timestamp
+    
+    timestamp=$(date '+%Y-%m-%d %H:%M:%S')
+    ensure_log_dir
+    
+    echo "$timestamp | $script_name | $bin_name | $language" >> "$LOG_FILE"
+}
+
+function list_generated_scripts() {
+    if [[ ! -f "$LOG_FILE" ]]; then
+        echo ""
+        echo "╭─────────────────────────────────────────────────────────────────╮"
+        echo "│              $(tput bold)$(tput setaf 6)Generated Scripts History$(tput sgr0)                   │"
+        echo "╰─────────────────────────────────────────────────────────────────╯"
+        echo ""
+        echo "$(tput setaf 3)┌─$(tput bold) STATUS $(tput sgr0)$(tput setaf 3)────────────────────────────────────────────────────────$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 7)No scripts have been generated yet$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)💡 Run $(tput bold)generate-script$(tput sgr0)$(tput setaf 4) to create your first script!$(tput sgr0)"
+        echo "$(tput setaf 3)│$(tput sgr0)"
+        echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+        echo ""
+        return 0
+    fi
+    
+    # Count total scripts
+    local total_scripts
+    total_scripts=$(wc -l < "$LOG_FILE")
+    
+    echo ""
+    echo "╭─────────────────────────────────────────────────────────────────╮"
+    echo "│              $(tput bold)$(tput setaf 6)Generated Scripts History$(tput sgr0)                   │"
+    echo "╰─────────────────────────────────────────────────────────────────╯"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) OVERVIEW $(tput sgr0)$(tput setaf 3)───────────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)Total Scripts Generated:$(tput sgr0) $(tput bold)$(tput setaf 2)$total_scripts$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)Log File Location:$(tput sgr0)      $(tput setaf 6)$LOG_FILE$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) GENERATED SCRIPTS $(tput sgr0)$(tput setaf 3)─────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput bold)$(tput setaf 4)%-18s %-15s %-12s %-10s$(tput sgr0)\n" "Date" "Script Name" "Bin Name" "Language"
+    echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 8)──────────────────────────────────────────────────────────$(tput sgr0)"
+    
+    while IFS='|' read -r timestamp script_name bin_name language; do
+        timestamp=$(echo "$timestamp" | xargs)
+        script_name=$(echo "$script_name" | xargs)
+        bin_name=$(echo "$bin_name" | xargs)
+        language=$(echo "$language" | xargs)
+        
+        local date_part time_part language_color
+        date_part=$(echo "$timestamp" | cut -d' ' -f1)
+        time_part=$(echo "$timestamp" | cut -d' ' -f2)
+        
+        # Color code languages
+        case "$language" in
+            "bash") language_color="$(tput setaf 2)$language$(tput sgr0)" ;;
+            "python") language_color="$(tput setaf 3)$language$(tput sgr0)" ;;
+            "typescript") language_color="$(tput setaf 4)$language$(tput sgr0)" ;;
+            "javascript") language_color="$(tput setaf 5)$language$(tput sgr0)" ;;
+            *) language_color="$(tput setaf 7)$language$(tput sgr0)" ;;
+        esac
+        
+        printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 7)%-18s$(tput sgr0) $(tput setaf 6)%-15s$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) %s\n" "$date_part" "$script_name" "$bin_name" "$language_color"
+    done < "$LOG_FILE"
+    
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 6)💡 To regenerate any script, run $(tput bold)generate-script$(tput sgr0)$(tput setaf 6) again$(tput sgr0)"
+    echo "$(tput setaf 6)🔍 To validate all scripts, run $(tput bold)bash scripts/_shared/lint-new-scripts.sh$(tput sgr0)"
+    echo ""
+}
+
+function validate_language() {
+    local language="$1"
+    
+    case "$language" in
+        bash|python|typescript|javascript)
+            return 0
+            ;;
+        *)
+            log_error "Unsupported language: $language"
+            log_info "Supported languages: bash, python, typescript, javascript"
+            return 1
+            ;;
+    esac
+}
+
+function get_available_languages() {
+    echo "bash python typescript javascript"
+}
+
+function to_camel_case() {
+    local input="$1"
+    echo "$input" | sed 's/-\([a-z]\)/\U\1/g' | sed 's/^./\U&/'
+}
+
+function to_pascal_case() {
+    local input="$1"
+    local camel_case
+    camel_case=$(to_camel_case "$input")
+    echo "${camel_case^}"
+}
+
+function replace_placeholders() {
+    local file="$1"
+    local script_name="$2"
+    local bin_name="$3"
+    
+    local script_name_camel script_name_pascal
+    script_name_camel=$(to_camel_case "$script_name")
+    script_name_pascal=$(to_pascal_case "$script_name")
+    
+    sed -i "s/{SCRIPT_NAME}/$script_name/g" "$file"
+    sed -i "s/{BIN_NAME}/$bin_name/g" "$file"
+    sed -i "s/{SCRIPT_NAME_CAMEL}/$script_name_camel/g" "$file"
+    sed -i "s/{SCRIPT_NAME_PASCAL}/$script_name_pascal/g" "$file"
+}
+
+function copy_template_files() {
+    local template_dir="$1"
+    local target_script_dir="$2"
+    local script_name="$3"
+    local bin_name="$4"
+    local bin_target="$5"
+    
+    # Copy logic file
+    if [[ -f "$template_dir/logic" ]]; then
+        cp "$template_dir/logic" "$target_script_dir/${script_name}-logic"
+        replace_placeholders "$target_script_dir/${script_name}-logic" "$script_name" "$bin_name"
+        chmod +x "$target_script_dir/${script_name}-logic"
+        log_success "Created logic file: ${script_name}-logic"
+    fi
+    
+    # Copy help file
+    if [[ -f "$template_dir/help" ]]; then
+        cp "$template_dir/help" "$target_script_dir/${script_name}-help"
+        replace_placeholders "$target_script_dir/${script_name}-help" "$script_name" "$bin_name"
+        chmod +x "$target_script_dir/${script_name}-help"
+        log_success "Created help file: ${script_name}-help"
+    fi
+    
+    # Copy bin wrapper
+    if [[ -f "$template_dir/bin" ]]; then
+        cp "$template_dir/bin" "$bin_target"
+        replace_placeholders "$bin_target" "$script_name" "$bin_name"
+        chmod +x "$bin_target"
+        log_success "Created bin wrapper: $bin_name"
+    fi
+}
+
+function create_config_file() {
+    local script_name="$1"
+    local target_script_dir="$2"
+    
+    local config_file="$target_script_dir/config.json"
+    local config_template='{"example_setting": "default_value", "debug": false}'
+    
+    echo "$config_template" > "$config_file"
+    log_success "Created config file: config.json"
+}
+
+function interactive_generation() {
+    log_info "🚀 Interactive Script Generator"
+    echo ""
+    
+    # Get script name
+    local script_name
+    script_name=$(prompt_user "Script name (kebab-case, e.g., my-script)" "" "validate_script_name")
+    
+    # Get bin name
+    local bin_name
+    bin_name=$(prompt_user "Bin command name (e.g., myscript)" "$script_name" "validate_bin_name")
+    
+    # Get language
+    echo ""
+    log_info "Available languages: $(get_available_languages)"
+    local language
+    language=$(prompt_user "Programming language" "bash" "validate_language")
+    
+    # Ask about config file
+    local include_config=false
+    if prompt_yes_no "Include configuration file?" "n"; then
+        include_config=true
+    fi
+    
+    echo ""
+    log_info "Generating script with the following settings:"
+    echo "  Script name: $script_name"
+    echo "  Bin name: $bin_name"
+    echo "  Language: $language"
+    echo "  Config file: $include_config"
+    echo ""
+    
+    if ! prompt_yes_no "Proceed with generation?" "y"; then
+        log_info "Script generation cancelled"
+        return 0
+    fi
+    
+    # Create directories
+    local target_script_dir="$SCRIPTS_DIR/$script_name"
+    local bin_target="$BIN_DIR/$bin_name"
+    local template_dir="$TEMPLATES_DIR/$language"
+    
+    if [[ ! -d "$template_dir" ]]; then
+        log_error "Template directory not found: $template_dir"
+        return 1
+    fi
+    
+    if [[ -d "$target_script_dir" ]]; then
+        log_warn "Script directory already exists: $target_script_dir"
+        if ! prompt_yes_no "Overwrite existing files?" "n"; then
+            log_info "Script generation cancelled"
+            return 0
+        fi
+    fi
+    
+    if [[ -f "$bin_target" ]]; then
+        log_warn "Bin file already exists: $bin_target"
+        if ! prompt_yes_no "Overwrite existing bin file?" "n"; then
+            log_info "Script generation cancelled"
+            return 0
+        fi
+    fi
+    
+    # Create target directory
+    mkdir -p "$target_script_dir"
+    
+    # Copy and process template files
+    copy_template_files "$template_dir" "$target_script_dir" "$script_name" "$bin_name" "$bin_target"
+    
+    # Create config file if requested
+    if $include_config; then
+        create_config_file "$script_name" "$target_script_dir"
+    fi
+    
+    # Log the generated script
+    log_generated_script "$script_name" "$bin_name" "$language"
+    
+    echo ""
+    log_success "✅ Script generation completed!"
+    echo ""
+    log_info "Generated files:"
+    echo "  Script directory: $target_script_dir"
+    echo "  Bin command: $bin_name"
+    echo ""
+    log_info "Usage:"
+    echo "  $bin_name help"
+    echo "  $bin_name example"
+    echo ""
+    
+    if prompt_yes_no "Test the generated script now?" "y"; then
+        log_info "Testing generated script..."
+        "$bin_target" help
+    fi
+}
+
+function show_script_generator_help() {
+    echo ""
+    echo "╭─────────────────────────────────────────────────────────────────╮"
+    echo "│                 $(tput bold)$(tput setaf 6)Script Generator v1.0$(tput sgr0)                    │"
+    echo "╰─────────────────────────────────────────────────────────────────╯"
+    echo ""
+    echo "$(tput setaf 4)Description:$(tput sgr0) Interactive tool for generating standardized scripts"
+    echo ""
+    echo "$(tput setaf 4)Usage:$(tput sgr0) generate-script [OPTIONS]"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) COMMANDS $(tput sgr0)$(tput setaf 3)───────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "(default)" "Interactive generation" "Create new scripts interactively"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--list, -l" "List generated scripts" "Show previously created scripts"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--help, -h" "Show this help" "Display help information"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) SUPPORTED LANGUAGES $(tput sgr0)$(tput setaf 3)─────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "bash" "Shell scripting" "Functional Bash with error handling"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "python" "Python 3" "Object-oriented with JSON config"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "typescript" "TypeScript" "Type-safe with modern syntax"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "javascript" "JavaScript/Node.js" "Modern ES6+ compatible"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) INTERACTIVE PROMPTS $(tput sgr0)$(tput setaf 3)────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-20s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Script Name" "kebab-case name (e.g., my-awesome-tool)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-20s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Bin Command" "CLI command name (e.g., mytool)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-20s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Language" "Programming language from above list"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-20s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Config File" "Whether to include JSON configuration"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) EXAMPLES $(tput sgr0)$(tput setaf 3)───────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%s$(tput sgr0)\\n" "generate-script"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 7)%s$(tput sgr0)\\n" "  ↳ Start interactive script generation"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%s$(tput sgr0)\\n" "generate-script --list"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 7)%s$(tput sgr0)\\n" "  ↳ View all previously generated scripts"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) GENERATED STRUCTURE $(tput sgr0)$(tput setaf 3)──────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)Each generated script creates:$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)   $(tput setaf 6)scripts/{script-name}/$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)     $(tput setaf 6)├── {script-name}-logic$(tput sgr0)        $(tput setaf 4)→ Core functionality$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)     $(tput setaf 6)├── {script-name}-help$(tput sgr0)         $(tput setaf 4)→ Help system$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)     $(tput setaf 6)└── config.json$(tput sgr0)                $(tput setaf 4)→ Configuration (optional)$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)   $(tput setaf 6)bin/{bin-name}$(tput sgr0)                     $(tput setaf 4)→ CLI executable$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 6)🚀 Ready to create your next epic script?$(tput sgr0)"
+    echo "$(tput setaf 6)💡 All generated scripts follow the same architecture patterns$(tput sgr0)"
+    echo "$(tput setaf 6)🎯 Type $(tput bold)generate-script$(tput sgr0)$(tput setaf 6) to get started!$(tput sgr0)"
+    echo ""
+}
+
+# Main entry point
+case "${1:-}" in
+    "--list"|"-l"|"list")
+        list_generated_scripts
+        ;;
+    "--help"|"-h"|"help")
+        show_script_generator_help
+        ;;
+    "")
+        interactive_generation
+        ;;
+    *)
+        log_error "Unknown option: $1"
+        echo ""
+        show_script_generator_help
+        exit 1
+        ;;
+esac

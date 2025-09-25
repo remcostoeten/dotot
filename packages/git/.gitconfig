@@ -1,0 +1,32 @@
+[user]
+    name = Remco Stoeten
+	email = remcostoeten@hotmail.com
+	signingkey = F8E213615780D7E7
+
+[commit]
+	gpgsign = true
+
+[tag]
+    gpgsign = true
+
+[gpg]
+    format = openpgp
+
+[github]
+    user = remcostoeten
+
+[init]
+    defaultBranch = master 
+
+[pull]
+    rebase = false
+
+[push]
+    default = current
+
+[credential "https://github.com"]
+	helper = 
+	helper = !/usr/bin/gh auth git-credential
+[credential "https://gist.github.com"]
+	helper = 
+	helper = !/usr/bin/gh auth git-credential

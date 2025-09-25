@@ -1,0 +1,1942 @@
+#!/usr/bin/env bash
+
+# Docker Manager Logic Module
+# Core Docker management operations
+
+set -euo pipefail
+
+# Load shared helpers
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(cd "$SCRIPT_DIR/../../" && pwd)"
+
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+# Configuration
+CONFIG_FILE="$HOME/.config/docker-manager.json"
+DEFAULT_LOG_LINES="50"
+DEFAULT_PRUNE_UNTIL="24h"
+
+function ensure_docker() {
+    if ! check_dependency "docker" "docker.io"; then
+        return 1
+    fi
+    
+    if ! docker info &> /dev/null; then
+        log_error "Docker daemon is not running or not accessible"
+        log_info "Start Docker with: sudo systemctl start docker"
+        log_info "Or add yourself to docker group: sudo usermod -aG docker $USER"
+        return 1
+    fi
+    
+    return 0
+}
+
+function get_config_value() {
+    local key="$1"
+    local default="$2"
+    
+    if [[ -f "$CONFIG_FILE" ]]; then
+        parse_json_config "$CONFIG_FILE" "$key" "$default"
+    else
+        echo "$default"
+    fi
+}
+
+function list_containers() {
+    local show_all=false
+    local format="table"
+    
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --all|-a)
+                show_all=true
+                shift
+                ;;
+            --format|-f)
+                format="$2"
+                shift 2
+                ;;
+            *)
+                log_warn "Unknown option: $1"
+                shift
+                ;;
+        esac
+    done
+    
+    if ! ensure_docker; then
+        return 1
+    fi
+    
+    log_info "Docker containers:"
+    
+    local docker_cmd="docker ps"
+    if $show_all; then
+        docker_cmd="$docker_cmd --all"
+    fi
+    
+    case "$format" in
+        "json")
+            $docker_cmd --format "{{json .}}" | jq .
+            ;;
+        "simple")
+            $docker_cmd --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+            ;;
+        *)
+            $docker_cmd
+            ;;
+    esac
+}
+
+function start_service() {
+    local service_name="$1"
+    local compose_file=""
+    
+    if [[ $# -gt 1 ]]; then
+        compose_file="$2"
+    fi
+    
+    if ! ensure_docker; then
+        return 1
+    fi
+    
+    if [[ -z "$service_name" ]]; then
+        log_error "Service name is required"
+        return 1
+    fi
+    
+    if [[ -n "$compose_file" ]] && [[ -f "$compose_file" ]]; then
+        log_info "Starting service '$service_name' using compose file: $compose_file"
+        docker-compose -f "$compose_file" up -d "$service_name"
+    elif [[ -f "docker-compose.yml" ]] || [[ -f "compose.yml" ]]; then
+        local compose_file_path="docker-compose.yml"
+        if [[ -f "compose.yml" ]]; then
+            compose_file_path="compose.yml"
+        fi
+        log_info "Starting service '$service_name' using: $compose_file_path"
+        docker-compose up -d "$service_name"
+    else
+        log_info "Starting container: $service_name"
+        if docker start "$service_name" &> /dev/null; then
+            log_success "Started container: $service_name"
+        else
+            log_error "Failed to start container: $service_name"
+            log_info "Available containers:"
+            docker ps -a --format "table {{.Names}}\t{{.Status}}"
+            return 1
+        fi
+    fi
+}
+
+function stop_service() {
+    local service_name="$1"
+    local compose_file=""
+    
+    if [[ $# -gt 1 ]]; then
+        compose_file="$2"
+    fi
+    
+    if ! ensure_docker; then
+        return 1
+    fi
+    
+    if [[ -z "$service_name" ]]; then
+        log_error "Service name is required"
+        return 1
+    fi
+    
+    if [[ -n "$compose_file" ]] && [[ -f "$compose_file" ]]; then
+        log_info "Stopping service '$service_name' using compose file: $compose_file"
+        docker-compose -f "$compose_file" stop "$service_name"
+    elif [[ -f "docker-compose.yml" ]] || [[ -f "compose.yml" ]]; then
+        local compose_file_path="docker-compose.yml"
+        if [[ -f "compose.yml" ]]; then
+            compose_file_path="compose.yml"
+        fi
+        log_info "Stopping service '$service_name' using: $compose_file_path"
+        docker-compose stop "$service_name"
+    else
+        log_info "Stopping container: $service_name"
+        if docker stop "$service_name" &> /dev/null; then
+            log_success "Stopped container: $service_name"
+        else
+            log_error "Failed to stop container: $service_name"
+            return 1
+        fi
+    fi
+}
+
+function show_logs() {
+    local service_name="$1"
+    local lines
+    local follow=false
+    
+    lines=$(get_config_value "log_lines" "$DEFAULT_LOG_LINES")
+    
+    shift
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --lines|-n)
+                lines="$2"
+                shift 2
+                ;;
+            --follow|-f)
+                follow=true
+                shift
+                ;;
+            *)
+                log_warn "Unknown option: $1"
+                shift
+                ;;
+        esac
+    done
+    
+    if ! ensure_docker; then
+        return 1
+    fi
+    
+    if [[ -z "$service_name" ]]; then
+        log_error "Service name is required"
+        return 1
+    fi
+    
+    log_info "Showing logs for: $service_name (last $lines lines)"
+    
+    local docker_cmd="docker logs --tail=$lines"
+    if $follow; then
+        docker_cmd="$docker_cmd --follow"
+    fi
+    
+    $docker_cmd "$service_name"
+}
+
+function cleanup_dangling() {
+    local force=false
+    local prune_until
+    
+    prune_until=$(get_config_value "prune_until" "$DEFAULT_PRUNE_UNTIL")
+    
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --force|-f)
+                force=true
+                shift
+                ;;
+            --until)
+                prune_until="$2"
+                shift 2
+                ;;
+            *)
+                log_warn "Unknown option: $1"
+                shift
+                ;;
+        esac
+    done
+    
+    if ! ensure_docker; then
+        return 1
+    fi
+    
+    log_info "Cleaning up Docker resources..."
+    
+    if ! $force; then
+        log_warn "This will remove:"
+        echo "  - All stopped containers"
+        echo "  - All dangling images"
+        echo "  - All unused networks"
+        echo "  - All unused volumes"
+        if [[ -n "$prune_until" ]]; then
+            echo "  - Resources older than: $prune_until"
+        fi
+        echo
+        
+        if ! prompt_yes_no "Continue with cleanup?"; then
+            log_info "Cleanup cancelled"
+            return 0
+        fi
+    fi
+    
+    local prune_args=""
+    if [[ -n "$prune_until" ]]; then
+        prune_args="--filter until=$prune_until"
+    fi
+    
+    log_info "Removing stopped containers..."
+    docker container prune --force $prune_args
+    
+    log_info "Removing dangling images..."
+    docker image prune --force $prune_args
+    
+    log_info "Removing unused networks..."
+    docker network prune --force $prune_args
+    
+    log_info "Removing unused volumes..."
+    docker volume prune --force $prune_args
+    
+    log_success "Docker cleanup completed"
+    
+    log_info "Current disk usage:"
+    docker system df
+}
+
+function create_default_config() {
+    local config_template
+    config_template=$(cat << 'EOF'
+{
+    "log_lines": 50,
+    "prune_until": "24h",
+    "default_compose_file": "docker-compose.yml",
+    "auto_pull": false,
+    "confirm_destructive": true
+}
+EOF
+)
+    
+    create_config_template "$CONFIG_FILE" "$config_template"
+}
+
+function show_system_info() {
+    if ! ensure_docker; then
+        return 1
+    fi
+    
+    log_info "Docker system information:"
+    echo
+    docker system df
+    echo
+    docker system info --format "{{.ID}}: {{.Name}} ({{.Architecture}})"
+    echo "Docker Version: $(docker --version)"
+}
+
+# Interactive TUI Functions
+
+function show_main_menu() {
+    clear
+    echo ""
+    echo "╭─────────────────────────────────────────────────────────────────╮"
+    echo "│            $(tput bold)$(tput setaf 6)🐳 Docker Manager - Interactive Mode$(tput sgr0)            │"
+    echo "╰─────────────────────────────────────────────────────────────────╯"
+    echo ""
+    
+    # Show current working directory
+    local current_dir=$(pwd)
+    echo "$(tput setaf 4)Current Directory:$(tput sgr0) $(tput setaf 6)$current_dir$(tput sgr0)"
+    
+    # Quick stats
+    local running_count=$(docker ps --format "{{.Names}}" 2>/dev/null | wc -l)
+    local total_count=$(docker ps -a --format "{{.Names}}" 2>/dev/null | wc -l)
+    echo "$(tput setaf 4)Containers:$(tput sgr0) $(tput setaf 2)$running_count$(tput sgr0) running, $(tput setaf 7)$total_count$(tput sgr0) total"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) CONTAINER MANAGEMENT $(tput sgr0)$(tput setaf 3)──────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "1" "View All Running Containers" "List all currently running containers"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "2" "View All Containers" "List all containers (running + stopped)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "3" "Stop Individual Container" "Select and stop a specific container"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "4" "Stop All Running Containers" "Stop all currently running containers"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "5" "Start Current PWD Container" "Start container for current directory"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "6" "Delete Individual Container" "Select and delete a specific container"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "7" "Delete All Containers" "Remove all containers (with confirmation)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) COMPOSE & DATABASE $(tput sgr0)$(tput setaf 3)────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "8" "Generate docker-compose.yml" "Create compose file with DB options"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "9" "Get Database URL" "Copy DATABASE_URL to clipboard"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "10" "View Redis Instances" "List all Redis containers"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "11" "Delete All Redis Instances" "Remove all Redis containers"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) UTILITIES $(tput sgr0)$(tput setaf 3)─────────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "c" "Cleanup Docker Resources" "Remove unused containers/images"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "i" "System Information" "Show Docker system info"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "r" "Refresh Menu" "Reload the main menu"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-2s$(tput sgr0) $(tput setaf 6)%-30s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "q" "Quit" "Exit Docker Manager"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    # Navigation instructions
+    echo "$(tput setaf 5)┌─$(tput bold) NAVIGATION $(tput sgr0)$(tput setaf 5)──────────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 5)│$(tput sgr0)"
+    printf "$(tput setaf 5)│$(tput sgr0) $(tput setaf 7)%-15s$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\\n" "[SPACE]" "Go back to previous menu (available in all subviews)"
+    printf "$(tput setaf 5)│$(tput sgr0) $(tput setaf 7)%-15s$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\\n" "[Number/Letter]" "Select option and navigate forward"
+    printf "$(tput setaf 5)│$(tput sgr0) $(tput setaf 7)%-15s$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\\n" "[q]" "Quick quit from any menu"
+    echo "$(tput setaf 5)│$(tput sgr0)"
+    echo "$(tput setaf 5)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+}
+
+function interactive_mode() {
+    if ! ensure_docker; then
+        return 1
+    fi
+    
+    while true; do
+        show_main_menu
+        echo -n "$(tput setaf 6)Enter your choice: $(tput sgr0)"
+        read -r choice
+        
+        case "$choice" in
+            "1") interactive_view_running_containers ;;
+            "2") interactive_view_all_containers ;;
+            "3") interactive_stop_individual_container ;;
+            "4") interactive_stop_all_containers ;;
+            "5") interactive_start_pwd_container ;;
+            "6") interactive_delete_individual_container ;;
+            "7") interactive_delete_all_containers ;;
+            "8") interactive_generate_compose ;;
+            "9") interactive_get_database_url ;;
+            "10") interactive_view_redis_instances ;;
+            "11") interactive_delete_redis_instances ;;
+            "c"|"C") cleanup_dangling --force ;;
+            "i"|"I") show_system_info && pause_for_input ;;
+            "r"|"R") continue ;;
+            "q"|"Q"|"quit"|"exit") 
+                echo ""
+                log_success "Thanks for using Docker Manager! 🚀"
+                exit 0 
+                ;;
+            *) 
+                log_error "Invalid choice: $choice"
+                pause_for_input
+                ;;
+        esac
+    done
+}
+
+function pause_for_input() {
+    echo ""
+    echo -n "$(tput setaf 7)Press [$(tput setaf 6)SPACE$(tput sgr0)$(tput setaf 7)] to go back or [$(tput setaf 6)Enter$(tput sgr0)$(tput setaf 7)] to continue...$(tput sgr0)"
+    read -r -n 1 key
+    
+    if [[ "$key" == " " ]]; then
+        return 1  # Signal to go back
+    fi
+    return 0  # Signal to continue
+}
+
+function enhanced_pause_with_options() {
+    local options=("$@")
+    echo ""
+    
+    if [[ ${#options[@]} -gt 0 ]]; then
+        echo "$(tput setaf 7)Available actions:$(tput sgr0)"
+        local i=1
+        for option in "${options[@]}"; do
+            printf "$(tput setaf 2)[%d]$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\n" "$i" "$option"
+            ((i++))
+        done
+        echo ""
+    fi
+    
+    echo -n "$(tput setaf 7)Press [$(tput setaf 6)SPACE$(tput sgr0)$(tput setaf 7)] to go back, [$(tput setaf 6)Number$(tput sgr0)$(tput setaf 7)] for action, or [$(tput setaf 6)Enter$(tput sgr0)$(tput setaf 7)] to continue...$(tput sgr0)"
+    read -r -n 1 key
+    
+    if [[ "$key" == " " ]]; then
+        return 255  # Signal to go back
+    elif [[ "$key" =~ ^[0-9]$ ]] && [[ $key -ge 1 && $key -le ${#options[@]} ]]; then
+        return $key  # Return the option number
+    fi
+    return 0  # Signal to continue
+}
+
+function interactive_view_running_containers() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 📋 RUNNING CONTAINERS ───╮$(tput sgr0)"
+        echo ""
+        
+        local containers
+        containers=$(docker ps --format "{{.Names}}" 2>/dev/null)
+        
+        if [[ -z "$containers" ]]; then
+            log_error "No running containers found"
+            echo ""
+            enhanced_pause_with_options "Refresh" "View All Containers"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) continue ;;  # Refresh
+                2) interactive_view_all_containers && return ;;
+            esac
+            continue
+        fi
+        
+        echo "$(docker ps --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}")"
+        echo ""
+        
+        enhanced_pause_with_options "Stop Container" "Delete Container" "View Logs" "Restart Container" "View All Containers"
+        local choice=$?
+        case $choice in
+            255) return ;;  # Space pressed - go back
+            1) interactive_stop_individual_container ;;
+            2) interactive_delete_individual_container ;;
+            3) interactive_view_logs_menu ;;
+            4) interactive_restart_container ;;
+            5) interactive_view_all_containers ;;
+        esac
+    done
+}
+
+function interactive_view_all_containers() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 📦 ALL CONTAINERS ───╮$(tput sgr0)"
+        echo ""
+        
+        local containers
+        containers=$(docker ps -a --format "{{.Names}}" 2>/dev/null)
+        
+        if [[ -z "$containers" ]]; then
+            log_error "No containers found"
+            echo ""
+            enhanced_pause_with_options "Refresh"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) continue ;;  # Refresh
+            esac
+            continue
+        fi
+        
+        echo "$(docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}")"
+        echo ""
+        
+        enhanced_pause_with_options "Start Container" "Stop Container" "Delete Container" "View Logs" "Running Only"
+        local choice=$?
+        case $choice in
+            255) return ;;  # Space pressed - go back
+            1) interactive_start_individual_container ;;
+            2) interactive_stop_individual_container ;;
+            3) interactive_delete_individual_container ;;
+            4) interactive_view_logs_menu ;;
+            5) interactive_view_running_containers && return ;;
+        esac
+    done
+}
+
+function interactive_stop_individual_container() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── ⏹️  STOP CONTAINER ───╮$(tput sgr0)"
+        echo ""
+        
+        local containers
+        containers=$(docker ps --format "{{.Names}}" 2>/dev/null)
+        
+        if [[ -z "$containers" ]]; then
+            log_error "No running containers to stop"
+            echo ""
+            enhanced_pause_with_options "View All Containers"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) interactive_view_all_containers && return ;;
+            esac
+            continue
+        fi
+        
+        log_info "Select a container to stop:"
+        echo ""
+        
+        local -a container_array
+        local i=1
+        while IFS= read -r container; do
+            container_array[i]="$container"
+            printf "$(tput setaf 2)%2d$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\\n" "$i" "$container"
+            ((i++))
+        done <<< "$containers"
+        
+        echo ""
+        echo -n "$(tput setaf 6)Enter container number, [$(tput setaf 7)SPACE$(tput sgr0)$(tput setaf 6)] to go back, or [$(tput setaf 7)q$(tput sgr0)$(tput setaf 6)] to cancel: $(tput sgr0)"
+        read -r -n 1 selection
+        
+        if [[ "$selection" == " " ]]; then
+            return
+        elif [[ "$selection" == "q" || "$selection" == "Q" ]]; then
+            return
+        fi
+        
+        # Read additional digits if needed
+        if [[ "$selection" =~ ^[0-9]$ ]]; then
+            echo -n "$selection"
+            read -r additional_digits
+            selection="$selection$additional_digits"
+        fi
+        
+        if [[ "$selection" =~ ^[0-9]+$ ]] && [[ $selection -ge 1 && $selection -lt $i ]]; then
+            local selected_container="${container_array[$selection]}"
+            echo ""
+            log_info "Stopping container: $selected_container"
+            
+            if docker stop "$selected_container" &> /dev/null; then
+                log_success "Successfully stopped: $selected_container"
+                
+                enhanced_pause_with_options "Delete Container" "Start Container" "View Logs"
+                local choice=$?
+                case $choice in
+                    255) return ;;  # Space pressed - go back
+                    1) 
+                        if docker rm "$selected_container" &> /dev/null; then
+                            log_success "Container deleted: $selected_container"
+                        else
+                            log_error "Failed to delete: $selected_container"
+                        fi
+                        ;;
+                    2) 
+                        if docker start "$selected_container" &> /dev/null; then
+                            log_success "Container restarted: $selected_container"
+                        else
+                            log_error "Failed to start: $selected_container"
+                        fi
+                        ;;
+                    3) 
+                        interactive_view_container_logs "$selected_container"
+                        ;;
+                esac
+            else
+                log_error "Failed to stop: $selected_container"
+                pause_for_input
+                [[ $? -eq 1 ]] && return
+            fi
+        else
+            echo ""
+            log_error "Invalid selection: $selection"
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+        fi
+    done
+}
+
+function interactive_stop_all_containers() {
+    local running_containers
+    running_containers=$(docker ps -q 2>/dev/null)
+    
+    if [[ -z "$running_containers" ]]; then
+        log_error "No running containers to stop"
+        pause_for_input
+        return
+    fi
+    
+    local count
+    count=$(echo "$running_containers" | wc -l)
+    
+    echo ""
+    log_warn "This will stop all $count running containers."
+    
+    if prompt_yes_no "Are you sure you want to continue?" "n"; then
+        log_info "Stopping all running containers..."
+        
+        if echo "$running_containers" | xargs docker stop &> /dev/null; then
+            log_success "Successfully stopped all containers"
+        else
+            log_error "Some containers failed to stop"
+        fi
+    else
+        log_info "Operation cancelled"
+    fi
+    
+    pause_for_input
+}
+
+function interactive_start_pwd_container() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 📁 START PWD CONTAINERS ───╮$(tput sgr0)"
+        echo ""
+        
+        local current_dir
+        current_dir=$(basename "$(pwd)")
+        
+        log_info "Looking for containers related to current directory: $current_dir"
+        echo ""
+        
+        # Look for compose files first
+        if [[ -f "docker-compose.yml" ]] || [[ -f "compose.yml" ]]; then
+            local compose_file="docker-compose.yml"
+            if [[ -f "compose.yml" ]]; then
+                compose_file="compose.yml"
+            fi
+            
+            log_info "Found compose file: $compose_file"
+            
+            if prompt_yes_no "Start all services from $compose_file?" "y"; then
+                log_info "Starting services from $compose_file..."
+                
+                if docker-compose -f "$compose_file" up -d; then
+                    log_success "Services started successfully"
+                    
+                    enhanced_pause_with_options "View Logs" "Stop Services" "Generate New Compose"
+                    local choice=$?
+                    case $choice in
+                        255) return ;;  # Space pressed - go back
+                        1) interactive_view_logs_menu ;;
+                        2) 
+                            docker-compose -f "$compose_file" down
+                            log_success "Services stopped"
+                            pause_for_input
+                            [[ $? -eq 1 ]] && return
+                            ;;
+                        3) interactive_generate_compose && return ;;
+                    esac
+                else
+                    log_error "Failed to start some services"
+                    enhanced_pause_with_options "View Compose File" "Generate New Compose"
+                    local choice=$?
+                    case $choice in
+                        255) return ;;  # Space pressed - go back
+                        1) 
+                            echo ""
+                            log_info "Current compose file contents:"
+                            cat "$compose_file"
+                            pause_for_input
+                            [[ $? -eq 1 ]] && return
+                            ;;
+                        2) interactive_generate_compose && return ;;
+                    esac
+                fi
+            else
+                enhanced_pause_with_options "Generate New Compose" "View Current Compose"
+                local choice=$?
+                case $choice in
+                    255) return ;;  # Space pressed - go back
+                    1) interactive_generate_compose && return ;;
+                    2) 
+                        echo ""
+                        log_info "Current compose file contents:"
+                        cat "$compose_file"
+                        pause_for_input
+                        [[ $? -eq 1 ]] && return
+                        ;;
+                esac
+            fi
+        else
+            # Look for containers with similar names
+            local matching_containers
+            matching_containers=$(docker ps -a --format "{{.Names}}" | grep -i "$current_dir" || true)
+            
+            if [[ -n "$matching_containers" ]]; then
+                echo ""
+                log_info "Found containers matching current directory:"
+                echo "$matching_containers"
+                
+                if prompt_yes_no "Start these containers?" "y"; then
+                    echo "$matching_containers" | while read -r container; do
+                        log_info "Starting: $container"
+                        docker start "$container" &> /dev/null && log_success "Started: $container" || log_error "Failed to start: $container"
+                    done
+                    
+                    enhanced_pause_with_options "View Containers" "Generate Compose File"
+                    local choice=$?
+                    case $choice in
+                        255) return ;;  # Space pressed - go back
+                        1) interactive_view_running_containers && return ;;
+                        2) interactive_generate_compose && return ;;
+                    esac
+                else
+                    enhanced_pause_with_options "Generate Compose File" "View All Containers"
+                    local choice=$?
+                    case $choice in
+                        255) return ;;  # Space pressed - go back
+                        1) interactive_generate_compose && return ;;
+                        2) interactive_view_all_containers && return ;;
+                    esac
+                fi
+            else
+                log_warn "No containers found matching current directory: $current_dir"
+                log_info "You can generate a docker-compose.yml file to get started"
+                
+                enhanced_pause_with_options "Generate Compose File" "View All Containers"
+                local choice=$?
+                case $choice in
+                    255) return ;;  # Space pressed - go back
+                    1) interactive_generate_compose && return ;;
+                    2) interactive_view_all_containers && return ;;
+                esac
+            fi
+        fi
+        
+        break  # Exit the loop if we get here
+    done
+}
+
+function interactive_delete_individual_container() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 🗑️  DELETE CONTAINER ───╮$(tput sgr0)"
+        echo ""
+        
+        local containers
+        containers=$(docker ps -a --format "{{.Names}}" 2>/dev/null)
+        
+        if [[ -z "$containers" ]]; then
+            log_error "No containers to delete"
+            echo ""
+            enhanced_pause_with_options "Refresh"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) continue ;;  # Refresh
+            esac
+            continue
+        fi
+        
+        log_info "Select a container to delete:"
+        echo ""
+        
+        local -a container_array
+        local i=1
+        while IFS= read -r container; do
+            container_array[i]="$container"
+            local status
+            status=$(docker ps -a --format "{{.Names}} {{.Status}}" | grep "^$container " | cut -d' ' -f2-)
+            printf "$(tput setaf 2)%2d$(tput sgr0) $(tput setaf 6)%-20s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "$i" "$container" "$status"
+            ((i++))
+        done <<< "$containers"
+        
+        echo ""
+        echo -n "$(tput setaf 6)Enter container number, [$(tput setaf 7)SPACE$(tput sgr0)$(tput setaf 6)] to go back, or [$(tput setaf 7)q$(tput sgr0)$(tput setaf 6)] to cancel: $(tput sgr0)"
+        read -r -n 1 selection
+        
+        if [[ "$selection" == " " ]]; then
+            return
+        elif [[ "$selection" == "q" || "$selection" == "Q" ]]; then
+            return
+        fi
+        
+        # Read additional digits if needed
+        if [[ "$selection" =~ ^[0-9]$ ]]; then
+            echo -n "$selection"
+            read -r additional_digits
+            selection="$selection$additional_digits"
+        fi
+        
+        if [[ "$selection" =~ ^[0-9]+$ ]] && [[ $selection -ge 1 && $selection -lt $i ]]; then
+            local selected_container="${container_array[$selection]}"
+            echo ""
+            
+            log_warn "This will permanently delete container: $selected_container"
+            
+            if prompt_yes_no "Are you sure?" "n"; then
+                log_info "Deleting container: $selected_container"
+                
+                # Stop container first if running
+                docker stop "$selected_container" &> /dev/null || true
+                
+                if docker rm "$selected_container" &> /dev/null; then
+                    log_success "Successfully deleted: $selected_container"
+                    
+                    enhanced_pause_with_options "Delete Another" "View Containers"
+                    local choice=$?
+                    case $choice in
+                        255) return ;;  # Space pressed - go back
+                        1) continue ;;  # Delete another
+                        2) interactive_view_all_containers && return ;;
+                    esac
+                else
+                    log_error "Failed to delete: $selected_container"
+                    pause_for_input
+                    [[ $? -eq 1 ]] && return
+                fi
+            else
+                log_info "Operation cancelled"
+                pause_for_input
+                [[ $? -eq 1 ]] && return
+            fi
+        else
+            echo ""
+            log_error "Invalid selection: $selection"
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+        fi
+    done
+}
+
+function interactive_delete_all_containers() {
+    local all_containers
+    all_containers=$(docker ps -aq 2>/dev/null)
+    
+    if [[ -z "$all_containers" ]]; then
+        log_error "No containers to delete"
+        pause_for_input
+        return
+    fi
+    
+    local count
+    count=$(echo "$all_containers" | wc -l)
+    
+    echo ""
+    log_warn "This will PERMANENTLY DELETE all $count containers!"
+    log_warn "This action cannot be undone!"
+    
+    if prompt_yes_no "Type 'yes' to confirm deletion of ALL containers" "no"; then
+        log_info "Stopping all containers first..."
+        docker stop $(docker ps -q) &> /dev/null || true
+        
+        log_info "Deleting all containers..."
+        
+        if echo "$all_containers" | xargs docker rm &> /dev/null; then
+            log_success "Successfully deleted all containers"
+        else
+            log_error "Some containers failed to delete"
+        fi
+    else
+        log_info "Operation cancelled"
+    fi
+    
+    pause_for_input
+}
+
+function interactive_generate_compose() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 🐳 DOCKER COMPOSE GENERATOR ───╮$(tput sgr0)"
+        echo ""
+        
+        local current_dir
+        current_dir=$(basename "$(pwd)")
+        
+        # Check if compose file already exists
+        if [[ -f "docker-compose.yml" ]] || [[ -f "compose.yml" ]]; then
+            local existing_file="docker-compose.yml"
+            [[ -f "compose.yml" ]] && existing_file="compose.yml"
+            
+            log_warn "Existing compose file found: $existing_file"
+            echo ""
+            
+            enhanced_pause_with_options "View Existing File" "Overwrite File" "Cancel"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) 
+                    echo ""
+                    log_info "Current compose file contents:"
+                    cat "$existing_file"
+                    echo ""
+                    enhanced_pause_with_options "Overwrite File" "Keep Existing"
+                    local subchoice=$?
+                    case $subchoice in
+                        255) return ;;  # Space pressed - go back
+                        1) break ;;  # Continue to overwrite
+                        2) return ;;  # Keep existing
+                    esac
+                    ;;
+                2) break ;;  # Continue to overwrite
+                3) return ;;  # Cancel
+            esac
+        else
+            break  # No existing file, proceed
+        fi
+    done
+    
+    # Get project name
+    local project_name
+    project_name=$(prompt_user "Project name" "$current_dir")
+    
+    # Ask about PostgreSQL
+    local include_postgres=false
+    local postgres_port="5432"
+    local postgres_db="$project_name"
+    local postgres_user="postgres"
+    local postgres_password="password"
+    
+    if prompt_yes_no "Include PostgreSQL database?" "y"; then
+        include_postgres=true
+        
+        # Find available port
+        postgres_port=$(find_available_port 5432)
+        log_info "Using PostgreSQL port: $postgres_port"
+        
+        postgres_db=$(prompt_user "Database name" "$project_name")
+        postgres_user=$(prompt_user "Database user" "postgres")
+        postgres_password=$(prompt_user "Database password" "password")
+    fi
+    
+    # Ask about Redis
+    local include_redis=false
+    local redis_port="6379"
+    
+    if prompt_yes_no "Include Redis cache?" "y"; then
+        include_redis=true
+        
+        # Find available port
+        redis_port=$(find_available_port 6379)
+        log_info "Using Redis port: $redis_port"
+    fi
+    
+    # Generate compose file
+    local compose_content
+    compose_content="version: '3.8'
+
+services:
+  app:
+    build: .
+    ports:
+      - \"3000:3000\"
+    environment:"
+    
+    if $include_postgres; then
+        compose_content+="
+      - DATABASE_URL=postgresql://$postgres_user:$postgres_password@postgres:5432/$postgres_db"
+    fi
+    
+    if $include_redis; then
+        compose_content+="
+      - REDIS_URL=redis://redis:6379"
+    fi
+    
+    if $include_postgres || $include_redis; then
+        compose_content+="
+    depends_on:"
+        $include_postgres && compose_content+="
+      - postgres"
+        $include_redis && compose_content+="
+      - redis"
+    fi
+    
+    # Add PostgreSQL service
+    if $include_postgres; then
+        compose_content+="
+
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      - POSTGRES_DB=$postgres_db
+      - POSTGRES_USER=$postgres_user
+      - POSTGRES_PASSWORD=$postgres_password
+    ports:
+      - \"$postgres_port:5432\"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data"
+    fi
+    
+    # Add Redis service
+    if $include_redis; then
+        compose_content+="
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - \"$redis_port:6379\"
+    volumes:
+      - redis_data:/data"
+    fi
+    
+    # Add volumes section
+    if $include_postgres || $include_redis; then
+        compose_content+="
+
+volumes:"
+        $include_postgres && compose_content+="
+  postgres_data:"
+        $include_redis && compose_content+="
+  redis_data:"
+    fi
+    
+    # Write compose file
+    echo "$compose_content" > docker-compose.yml
+    log_success "Generated docker-compose.yml"
+    
+    # Generate or update .env file
+    update_env_file "$include_postgres" "$include_redis" "$postgres_user" "$postgres_password" "$postgres_db" "$postgres_port" "$redis_port"
+    
+    # Copy URLs to clipboard if possible
+    copy_database_urls_to_clipboard "$include_postgres" "$include_redis" "$postgres_user" "$postgres_password" "$postgres_db" "$postgres_port" "$redis_port"
+    
+    echo ""
+    log_success "Docker compose setup completed!"
+    log_info "Generated files: docker-compose.yml and updated .env"
+    
+    enhanced_pause_with_options "Start Services Now" "View Generated Files" "Generate Another"
+    local choice=$?
+    case $choice in
+        255) return ;;  # Space pressed - go back
+        1) 
+            log_info "Starting services from docker-compose.yml..."
+            if docker-compose up -d; then
+                log_success "Services started successfully!"
+                enhanced_pause_with_options "View Running Containers" "View Logs"
+                local subchoice=$?
+                case $subchoice in
+                    255) return ;;  # Space pressed - go back
+                    1) interactive_view_running_containers ;;
+                    2) interactive_view_logs_menu ;;
+                esac
+            else
+                log_error "Failed to start some services"
+                pause_for_input
+                [[ $? -eq 1 ]] && return
+            fi
+            ;;
+        2) 
+            echo ""
+            log_info "Generated docker-compose.yml:"
+            cat docker-compose.yml
+            echo ""
+            log_info "Updated .env file (last 10 lines):"
+            tail -10 .env 2>/dev/null || echo "No .env file found"
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+            ;;
+        3) interactive_generate_compose ;;
+    esac
+}
+
+function find_available_port() {
+    local start_port="$1"
+    local port="$start_port"
+    
+    while netstat -tuln 2>/dev/null | grep -q ":$port "; do
+        ((port++))
+    done
+    
+    echo "$port"
+}
+
+function update_env_file() {
+    local include_postgres="$1"
+    local include_redis="$2"
+    local postgres_user="$3"
+    local postgres_password="$4"
+    local postgres_db="$5"
+    local postgres_port="$6"
+    local redis_port="$7"
+    
+    local env_file=".env"
+    [[ -f ".env.local" ]] && env_file=".env.local"
+    
+    # Create separator
+    local separator="\n# ──────────────────────────────────────────────────────────────\n# Docker Services (Generated by Docker Manager)\n# ──────────────────────────────────────────────────────────────"
+    
+    echo -e "$separator" >> "$env_file"
+    
+    if $include_postgres; then
+        echo "DATABASE_URL=postgresql://$postgres_user:$postgres_password@localhost:$postgres_port/$postgres_db" >> "$env_file"
+    fi
+    
+    if $include_redis; then
+        echo "REDIS_URL=redis://localhost:$redis_port" >> "$env_file"
+    fi
+    
+    log_success "Updated $env_file with database URLs"
+}
+
+function copy_database_urls_to_clipboard() {
+    local include_postgres="$1"
+    local include_redis="$2"
+    local postgres_user="$3"
+    local postgres_password="$4"
+    local postgres_db="$5"
+    local postgres_port="$6"
+    local redis_port="$7"
+    
+    local urls=""
+    
+    if $include_postgres; then
+        urls+="DATABASE_URL=postgresql://$postgres_user:$postgres_password@localhost:$postgres_port/$postgres_db\n"
+    fi
+    
+    if $include_redis; then
+        urls+="REDIS_URL=redis://localhost:$redis_port\n"
+    fi
+    
+    if [[ -n "$urls" ]]; then
+        # Try different clipboard commands
+        if command -v xclip &> /dev/null; then
+            echo -e "$urls" | xclip -selection clipboard
+            log_success "URLs copied to clipboard (xclip)"
+        elif command -v xsel &> /dev/null; then
+            echo -e "$urls" | xsel --clipboard --input
+            log_success "URLs copied to clipboard (xsel)"
+        elif command -v wl-copy &> /dev/null; then
+            echo -e "$urls" | wl-copy
+            log_success "URLs copied to clipboard (wl-copy)"
+        else
+            log_warn "No clipboard utility found. URLs not copied to clipboard."
+            log_info "Generated URLs:"
+            echo -e "$urls"
+        fi
+    fi
+}
+
+function interactive_get_database_url() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 📊 DATABASE URL MANAGER ───╮$(tput sgr0)"
+        echo ""
+        
+        # Look for PostgreSQL containers
+        local postgres_containers
+        postgres_containers=$(docker ps -a --format "{{.Names}} {{.Image}}" | grep -E "postgres|postgresql" || true)
+        
+        if [[ -z "$postgres_containers" ]]; then
+            log_error "No PostgreSQL containers found"
+            echo ""
+            enhanced_pause_with_options "Generate Compose with DB" "View All Containers"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) interactive_generate_compose && return ;;
+                2) interactive_view_all_containers && return ;;
+            esac
+            continue
+        fi
+    echo "Found PostgreSQL containers:"
+    echo ""
+    
+    local -a container_array
+    local i=1
+    while IFS= read -r line; do
+        if [[ -n "$line" ]]; then
+            local container_name=$(echo "$line" | cut -d' ' -f1)
+            local image=$(echo "$line" | cut -d' ' -f2-)
+            container_array[i]="$container_name"
+            printf "$(tput setaf 2)%2d$(tput sgr0) $(tput setaf 6)%-20s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "$i" "$container_name" "$image"
+            ((i++))
+        fi
+    done <<< "$postgres_containers"
+    
+        echo ""
+        echo -n "$(tput setaf 6)Select container number, [$(tput setaf 7)SPACE$(tput sgr0)$(tput setaf 6)] to go back, or [$(tput setaf 7)q$(tput sgr0)$(tput setaf 6)] to cancel: $(tput sgr0)"
+        read -r -n 1 selection
+        
+        if [[ "$selection" == " " ]]; then
+            return
+        elif [[ "$selection" == "q" || "$selection" == "Q" ]]; then
+            return
+        fi
+        
+        # Read additional digits if needed
+        if [[ "$selection" =~ ^[0-9]$ ]]; then
+            echo -n "$selection"
+            read -r additional_digits
+            selection="$selection$additional_digits"
+        fi
+        
+        if [[ "$selection" =~ ^[0-9]+$ ]] && [[ $selection -ge 1 && $selection -lt $i ]]; then
+            local selected_container="${container_array[$selection]}"
+            echo ""
+            
+            # Try to extract database info from container or compose file
+            local database_url
+            database_url=$(extract_database_url "$selected_container")
+            
+            if [[ -n "$database_url" ]]; then
+                log_success "Found database URL: $database_url"
+                
+                # Copy to clipboard
+                if command -v xclip &> /dev/null; then
+                    echo "DATABASE_URL=$database_url" | xclip -selection clipboard
+                    log_success "DATABASE_URL copied to clipboard (xclip)"
+                elif command -v xsel &> /dev/null; then
+                    echo "DATABASE_URL=$database_url" | xsel --clipboard --input
+                    log_success "DATABASE_URL copied to clipboard (xsel)"
+                elif command -v wl-copy &> /dev/null; then
+                    echo "DATABASE_URL=$database_url" | wl-copy
+                    log_success "DATABASE_URL copied to clipboard (wl-copy)"
+                else
+                    log_warn "No clipboard utility found"
+                    log_info "DATABASE_URL=$database_url"
+                fi
+                
+                enhanced_pause_with_options "Start Container" "Stop Container" "View Logs" "Get Another URL"
+                local choice=$?
+                case $choice in
+                    255) return ;;  # Space pressed - go back
+                    1) 
+                        docker start "$selected_container" &> /dev/null && log_success "Container started" || log_error "Failed to start"
+                        pause_for_input
+                        [[ $? -eq 1 ]] && return
+                        ;;
+                    2) 
+                        docker stop "$selected_container" &> /dev/null && log_success "Container stopped" || log_error "Failed to stop"
+                        pause_for_input
+                        [[ $? -eq 1 ]] && return
+                        ;;
+                    3) interactive_view_container_logs "$selected_container" ;;
+                    4) continue ;;  # Get another URL
+                esac
+            else
+                log_error "Could not extract database URL from container: $selected_container"
+                enhanced_pause_with_options "Try Another Container" "Generate New DB"
+                local choice=$?
+                case $choice in
+                    255) return ;;  # Space pressed - go back
+                    1) continue ;;  # Try another
+                    2) interactive_generate_compose && return ;;
+                esac
+            fi
+        else
+            echo ""
+            log_error "Invalid selection: $selection"
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+        fi
+    done
+}
+
+function extract_database_url() {
+    local container_name="$1"
+    
+    # First check if container is running and try to get env vars
+    if docker ps --format "{{.Names}}" | grep -q "^$container_name$"; then
+        local postgres_db postgres_user postgres_password port
+        
+        # Try to get environment variables from running container
+        postgres_db=$(docker exec "$container_name" printenv POSTGRES_DB 2>/dev/null || echo "postgres")
+        postgres_user=$(docker exec "$container_name" printenv POSTGRES_USER 2>/dev/null || echo "postgres")
+        postgres_password=$(docker exec "$container_name" printenv POSTGRES_PASSWORD 2>/dev/null || echo "password")
+        
+        # Get the port mapping
+        port=$(docker port "$container_name" 5432 2>/dev/null | cut -d':' -f2 || echo "5432")
+        
+        echo "postgresql://$postgres_user:$postgres_password@localhost:$port/$postgres_db"
+    else
+        # Try to extract from docker-compose.yml if available
+        if [[ -f "docker-compose.yml" ]]; then
+            # This is a simplified extraction - in a real implementation you'd want more robust YAML parsing
+            local database_url
+            database_url=$(grep -A 10 -B 10 "$container_name" docker-compose.yml | grep -E "DATABASE_URL|POSTGRES_" | head -1 | cut -d'=' -f2- || true)
+            
+            if [[ -n "$database_url" ]]; then
+                echo "$database_url"
+            fi
+        fi
+    fi
+}
+
+function interactive_view_redis_instances() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 🔴 REDIS INSTANCES ───╮$(tput sgr0)"
+        echo ""
+        
+        local redis_containers
+        redis_containers=$(docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}" | grep -i redis)
+        
+        if [[ -z "$redis_containers" ]]; then
+            log_error "No Redis containers found"
+            echo ""
+            enhanced_pause_with_options "Generate Compose with Redis" "View All Containers"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) interactive_generate_compose && return ;;
+                2) interactive_view_all_containers && return ;;
+            esac
+            continue
+        else
+            echo "$(docker ps -a --format "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}" | head -1)"
+            echo "$redis_containers"
+        fi
+        
+        echo ""
+        enhanced_pause_with_options "Start Redis Container" "Stop Redis Container" "Delete All Redis" "View Logs"
+        local choice=$?
+        case $choice in
+            255) return ;;  # Space pressed - go back
+            1) interactive_start_redis_container ;;
+            2) interactive_stop_redis_container ;;
+            3) interactive_delete_redis_instances && return ;;
+            4) interactive_view_redis_logs ;;
+        esac
+    done
+}
+
+function interactive_delete_redis_instances() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 🔴 DELETE REDIS INSTANCES ───╮$(tput sgr0)"
+        echo ""
+        
+        local redis_containers
+        redis_containers=$(docker ps -aq --filter "ancestor=redis" 2>/dev/null)
+        
+        if [[ -z "$redis_containers" ]]; then
+            log_error "No Redis containers found to delete"
+            echo ""
+            enhanced_pause_with_options "View All Containers" "Generate New Redis"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) interactive_view_all_containers && return ;;
+                2) interactive_generate_compose && return ;;
+            esac
+            continue
+        fi
+        
+        local count
+        count=$(echo "$redis_containers" | wc -l)
+        
+        log_warn "This will delete $count Redis container(s)!"
+        
+        # Show which containers will be deleted
+        echo ""
+        log_info "Redis containers to be deleted:"
+        docker ps -a --filter "ancestor=redis" --format "table {{.Names}}\t{{.Image}}\t{{.Status}}"
+        echo ""
+        
+        enhanced_pause_with_options "Confirm Delete" "Cancel"
+        local choice=$?
+        case $choice in
+            255) return ;;  # Space pressed - go back
+            1) 
+                if prompt_yes_no "Delete all Redis containers?" "n"; then
+                    log_info "Stopping Redis containers..."
+                    echo "$redis_containers" | xargs -r docker stop &> /dev/null || true
+                    
+                    log_info "Deleting Redis containers..."
+                    if echo "$redis_containers" | xargs -r docker rm &> /dev/null; then
+                        log_success "Successfully deleted all Redis containers"
+                        
+                        enhanced_pause_with_options "View Containers" "Generate New Redis"
+                        local subchoice=$?
+                        case $subchoice in
+                            255) return ;;  # Space pressed - go back
+                            1) interactive_view_all_containers && return ;;
+                            2) interactive_generate_compose && return ;;
+                        esac
+                    else
+                        log_error "Some Redis containers failed to delete"
+                        pause_for_input
+                        [[ $? -eq 1 ]] && return
+                    fi
+                else
+                    log_info "Operation cancelled"
+                    pause_for_input
+                    [[ $? -eq 1 ]] && return
+                fi
+                ;;
+            2) return ;;  # Cancel
+        esac
+        
+        break  # Exit loop after successful operation
+    done
+}
+# New helper functions for enhanced navigation
+function interactive_start_individual_container() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── ▶️  START CONTAINER ───╮$(tput sgr0)"
+        echo ""
+        
+        local containers
+        containers=$(docker ps -a --filter "status=exited" --format "{{.Names}}" 2>/dev/null)
+        
+        if [[ -z "$containers" ]]; then
+            log_error "No stopped containers to start"
+            echo ""
+            enhanced_pause_with_options "View All Containers"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) interactive_view_all_containers && return ;;
+            esac
+            continue
+        fi
+        
+        log_info "Select a container to start:"
+        echo ""
+        
+        local -a container_array
+        local i=1
+        while IFS= read -r container; do
+            container_array[i]="$container"
+            printf "$(tput setaf 2)%2d$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\\n" "$i" "$container"
+            ((i++))
+        done <<< "$containers"
+        
+        echo ""
+        echo -n "$(tput setaf 6)Enter container number, [$(tput setaf 7)SPACE$(tput sgr0)$(tput setaf 6)] to go back, or [$(tput setaf 7)q$(tput sgr0)$(tput setaf 6)] to cancel: $(tput sgr0)"
+        read -r -n 1 selection
+        
+        if [[ "$selection" == " " ]]; then
+            return
+        elif [[ "$selection" == "q" || "$selection" == "Q" ]]; then
+            return
+        fi
+        
+        # Read additional digits if needed
+        if [[ "$selection" =~ ^[0-9]$ ]]; then
+            echo -n "$selection"
+            read -r additional_digits
+            selection="$selection$additional_digits"
+        fi
+        
+        if [[ "$selection" =~ ^[0-9]+$ ]] && [[ $selection -ge 1 && $selection -lt $i ]]; then
+            local selected_container="${container_array[$selection]}"
+            echo ""
+            log_info "Starting container: $selected_container"
+            
+            if docker start "$selected_container" &> /dev/null; then
+                log_success "Successfully started: $selected_container"
+                
+                enhanced_pause_with_options "View Logs" "Stop Container" "Start Another"
+                local choice=$?
+                case $choice in
+                    255) return ;;  # Space pressed - go back
+                    1) interactive_view_container_logs "$selected_container" ;;
+                    2) 
+                        if docker stop "$selected_container" &> /dev/null; then
+                            log_success "Container stopped: $selected_container"
+                        fi
+                        ;;
+                    3) continue ;;  # Start another
+                esac
+            else
+                log_error "Failed to start: $selected_container"
+                pause_for_input
+                [[ $? -eq 1 ]] && return
+            fi
+        else
+            echo ""
+            log_error "Invalid selection: $selection"
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+        fi
+    done
+}
+
+function interactive_restart_container() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 🔄 RESTART CONTAINER ───╮$(tput sgr0)"
+        echo ""
+        
+        local containers
+        containers=$(docker ps --format "{{.Names}}" 2>/dev/null)
+        
+        if [[ -z "$containers" ]]; then
+            log_error "No running containers to restart"
+            echo ""
+            enhanced_pause_with_options "View All Containers"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) interactive_view_all_containers && return ;;
+            esac
+            continue
+        fi
+        
+        log_info "Select a container to restart:"
+        echo ""
+        
+        local -a container_array
+        local i=1
+        while IFS= read -r container; do
+            container_array[i]="$container"
+            printf "$(tput setaf 2)%2d$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\\n" "$i" "$container"
+            ((i++))
+        done <<< "$containers"
+        
+        echo ""
+        echo -n "$(tput setaf 6)Enter container number, [$(tput setaf 7)SPACE$(tput sgr0)$(tput setaf 6)] to go back, or [$(tput setaf 7)q$(tput sgr0)$(tput setaf 6)] to cancel: $(tput sgr0)"
+        read -r -n 1 selection
+        
+        if [[ "$selection" == " " ]]; then
+            return
+        elif [[ "$selection" == "q" || "$selection" == "Q" ]]; then
+            return
+        fi
+        
+        # Read additional digits if needed
+        if [[ "$selection" =~ ^[0-9]$ ]]; then
+            echo -n "$selection"
+            read -r additional_digits
+            selection="$selection$additional_digits"
+        fi
+        
+        if [[ "$selection" =~ ^[0-9]+$ ]] && [[ $selection -ge 1 && $selection -lt $i ]]; then
+            local selected_container="${container_array[$selection]}"
+            echo ""
+            log_info "Restarting container: $selected_container"
+            
+            if docker restart "$selected_container" &> /dev/null; then
+                log_success "Successfully restarted: $selected_container"
+                
+                enhanced_pause_with_options "View Logs" "Stop Container" "Restart Another"
+                local choice=$?
+                case $choice in
+                    255) return ;;  # Space pressed - go back
+                    1) interactive_view_container_logs "$selected_container" ;;
+                    2) 
+                        if docker stop "$selected_container" &> /dev/null; then
+                            log_success "Container stopped: $selected_container"
+                        fi
+                        ;;
+                    3) continue ;;  # Restart another
+                esac
+            else
+                log_error "Failed to restart: $selected_container"
+                pause_for_input
+                [[ $? -eq 1 ]] && return
+            fi
+        else
+            echo ""
+            log_error "Invalid selection: $selection"
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+        fi
+    done
+}
+
+function interactive_view_logs_menu() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 📄 CONTAINER LOGS ───╮$(tput sgr0)"
+        echo ""
+        
+        local containers
+        containers=$(docker ps -a --format "{{.Names}}" 2>/dev/null)
+        
+        if [[ -z "$containers" ]]; then
+            log_error "No containers found"
+            echo ""
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+            continue
+        fi
+        
+        log_info "Select a container to view logs:"
+        echo ""
+        
+        local -a container_array
+        local i=1
+        while IFS= read -r container; do
+            container_array[i]="$container"
+            printf "$(tput setaf 2)%2d$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\\n" "$i" "$container"
+            ((i++))
+        done <<< "$containers"
+        
+        echo ""
+        echo -n "$(tput setaf 6)Enter container number, [$(tput setaf 7)SPACE$(tput sgr0)$(tput setaf 6)] to go back, or [$(tput setaf 7)q$(tput sgr0)$(tput setaf 6)] to cancel: $(tput sgr0)"
+        read -r -n 1 selection
+        
+        if [[ "$selection" == " " ]]; then
+            return
+        elif [[ "$selection" == "q" || "$selection" == "Q" ]]; then
+            return
+        fi
+        
+        # Read additional digits if needed
+        if [[ "$selection" =~ ^[0-9]$ ]]; then
+            echo -n "$selection"
+            read -r additional_digits
+            selection="$selection$additional_digits"
+        fi
+        
+        if [[ "$selection" =~ ^[0-9]+$ ]] && [[ $selection -ge 1 && $selection -lt $i ]]; then
+            local selected_container="${container_array[$selection]}"
+            interactive_view_container_logs "$selected_container"
+        else
+            echo ""
+            log_error "Invalid selection: $selection"
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+        fi
+    done
+}
+
+function interactive_view_container_logs() {
+    local container_name="$1"
+    
+    clear
+    echo ""
+    echo "$(tput setaf 6)╭─── 📄 LOGS: $container_name ───╮$(tput sgr0)"
+    echo ""
+    
+    log_info "Showing last 50 lines of logs for: $container_name"
+    echo ""
+    
+    if docker logs --tail=50 "$container_name" 2>/dev/null; then
+        echo ""
+        enhanced_pause_with_options "Follow Logs" "More Lines" "Start Container" "Stop Container"
+        local choice=$?
+        case $choice in
+            255) return ;;  # Space pressed - go back
+            1) 
+                echo ""
+                log_info "Following logs for: $container_name (Press Ctrl+C to stop)"
+                docker logs --follow "$container_name" || true
+                ;;
+            2) 
+                echo ""
+                echo -n "$(tput setaf 6)How many lines? (default 100): $(tput sgr0)"
+                read -r lines
+                lines=${lines:-100}
+                docker logs --tail="$lines" "$container_name" 2>/dev/null || true
+                pause_for_input
+                ;;
+            3) 
+                docker start "$container_name" &> /dev/null && log_success "Container started" || log_error "Failed to start"
+                pause_for_input
+                ;;
+            4) 
+                docker stop "$container_name" &> /dev/null && log_success "Container stopped" || log_error "Failed to stop"
+                pause_for_input
+                ;;
+        esac
+    else
+        log_error "Could not retrieve logs for: $container_name"
+        pause_for_input
+    fi
+}
+
+# Additional helper functions for Redis management
+function interactive_start_redis_container() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 🔴 START REDIS CONTAINER ───╮$(tput sgr0)"
+        echo ""
+        
+        local redis_containers
+        redis_containers=$(docker ps -a --filter "ancestor=redis" --filter "status=exited" --format "{{.Names}}" 2>/dev/null)
+        
+        if [[ -z "$redis_containers" ]]; then
+            log_error "No stopped Redis containers found"
+            echo ""
+            enhanced_pause_with_options "View All Redis" "Generate New Redis"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) interactive_view_redis_instances && return ;;
+                2) interactive_generate_compose && return ;;
+            esac
+            continue
+        fi
+        
+        log_info "Select a Redis container to start:"
+        echo ""
+        
+        local -a container_array
+        local i=1
+        while IFS= read -r container; do
+            container_array[i]="$container"
+            printf "$(tput setaf 2)%2d$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\\n" "$i" "$container"
+            ((i++))
+        done <<< "$redis_containers"
+        
+        echo ""
+        echo -n "$(tput setaf 6)Enter container number, [$(tput setaf 7)SPACE$(tput sgr0)$(tput setaf 6)] to go back, or [$(tput setaf 7)q$(tput sgr0)$(tput setaf 6)] to cancel: $(tput sgr0)"
+        read -r -n 1 selection
+        
+        if [[ "$selection" == " " ]]; then
+            return
+        elif [[ "$selection" == "q" || "$selection" == "Q" ]]; then
+            return
+        fi
+        
+        # Read additional digits if needed
+        if [[ "$selection" =~ ^[0-9]$ ]]; then
+            echo -n "$selection"
+            read -r additional_digits
+            selection="$selection$additional_digits"
+        fi
+        
+        if [[ "$selection" =~ ^[0-9]+$ ]] && [[ $selection -ge 1 && $selection -lt $i ]]; then
+            local selected_container="${container_array[$selection]}"
+            echo ""
+            log_info "Starting Redis container: $selected_container"
+            
+            if docker start "$selected_container" &> /dev/null; then
+                log_success "Successfully started: $selected_container"
+                
+                enhanced_pause_with_options "View Logs" "Stop Container" "Start Another"
+                local choice=$?
+                case $choice in
+                    255) return ;;  # Space pressed - go back
+                    1) interactive_view_container_logs "$selected_container" ;;
+                    2) 
+                        docker stop "$selected_container" &> /dev/null && log_success "Container stopped" || log_error "Failed to stop"
+                        ;;
+                    3) continue ;;  # Start another
+                esac
+            else
+                log_error "Failed to start: $selected_container"
+                pause_for_input
+                [[ $? -eq 1 ]] && return
+            fi
+        else
+            echo ""
+            log_error "Invalid selection: $selection"
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+        fi
+    done
+}
+
+function interactive_stop_redis_container() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 🔴 STOP REDIS CONTAINER ───╮$(tput sgr0)"
+        echo ""
+        
+        local redis_containers
+        redis_containers=$(docker ps --filter "ancestor=redis" --format "{{.Names}}" 2>/dev/null)
+        
+        if [[ -z "$redis_containers" ]]; then
+            log_error "No running Redis containers found"
+            echo ""
+            enhanced_pause_with_options "View All Redis" "Start Redis Container"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) interactive_view_redis_instances && return ;;
+                2) interactive_start_redis_container && return ;;
+            esac
+            continue
+        fi
+        
+        log_info "Select a Redis container to stop:"
+        echo ""
+        
+        local -a container_array
+        local i=1
+        while IFS= read -r container; do
+            container_array[i]="$container"
+            printf "$(tput setaf 2)%2d$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\\n" "$i" "$container"
+            ((i++))
+        done <<< "$redis_containers"
+        
+        echo ""
+        echo -n "$(tput setaf 6)Enter container number, [$(tput setaf 7)SPACE$(tput sgr0)$(tput setaf 6)] to go back, or [$(tput setaf 7)q$(tput sgr0)$(tput setaf 6)] to cancel: $(tput sgr0)"
+        read -r -n 1 selection
+        
+        if [[ "$selection" == " " ]]; then
+            return
+        elif [[ "$selection" == "q" || "$selection" == "Q" ]]; then
+            return
+        fi
+        
+        # Read additional digits if needed
+        if [[ "$selection" =~ ^[0-9]$ ]]; then
+            echo -n "$selection"
+            read -r additional_digits
+            selection="$selection$additional_digits"
+        fi
+        
+        if [[ "$selection" =~ ^[0-9]+$ ]] && [[ $selection -ge 1 && $selection -lt $i ]]; then
+            local selected_container="${container_array[$selection]}"
+            echo ""
+            log_info "Stopping Redis container: $selected_container"
+            
+            if docker stop "$selected_container" &> /dev/null; then
+                log_success "Successfully stopped: $selected_container"
+                
+                enhanced_pause_with_options "Start Container" "Delete Container" "View Logs"
+                local choice=$?
+                case $choice in
+                    255) return ;;  # Space pressed - go back
+                    1) 
+                        docker start "$selected_container" &> /dev/null && log_success "Container started" || log_error "Failed to start"
+                        ;;
+                    2) 
+                        if docker rm "$selected_container" &> /dev/null; then
+                            log_success "Container deleted: $selected_container"
+                        else
+                            log_error "Failed to delete: $selected_container"
+                        fi
+                        ;;
+                    3) interactive_view_container_logs "$selected_container" ;;
+                esac
+            else
+                log_error "Failed to stop: $selected_container"
+                pause_for_input
+                [[ $? -eq 1 ]] && return
+            fi
+        else
+            echo ""
+            log_error "Invalid selection: $selection"
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+        fi
+    done
+}
+
+function interactive_view_redis_logs() {
+    while true; do
+        clear
+        echo ""
+        echo "$(tput setaf 6)╭─── 🔴 REDIS CONTAINER LOGS ───╮$(tput sgr0)"
+        echo ""
+        
+        local redis_containers
+        redis_containers=$(docker ps -a --filter "ancestor=redis" --format "{{.Names}}" 2>/dev/null)
+        
+        if [[ -z "$redis_containers" ]]; then
+            log_error "No Redis containers found"
+            echo ""
+            enhanced_pause_with_options "Generate New Redis"
+            local choice=$?
+            case $choice in
+                255) return ;;  # Space pressed - go back
+                1) interactive_generate_compose && return ;;
+            esac
+            continue
+        fi
+        
+        log_info "Select a Redis container to view logs:"
+        echo ""
+        
+        local -a container_array
+        local i=1
+        while IFS= read -r container; do
+            container_array[i]="$container"
+            printf "$(tput setaf 2)%2d$(tput sgr0) $(tput setaf 6)%s$(tput sgr0)\\n" "$i" "$container"
+            ((i++))
+        done <<< "$redis_containers"
+        
+        echo ""
+        echo -n "$(tput setaf 6)Enter container number, [$(tput setaf 7)SPACE$(tput sgr0)$(tput setaf 6)] to go back, or [$(tput setaf 7)q$(tput sgr0)$(tput setaf 6)] to cancel: $(tput sgr0)"
+        read -r -n 1 selection
+        
+        if [[ "$selection" == " " ]]; then
+            return
+        elif [[ "$selection" == "q" || "$selection" == "Q" ]]; then
+            return
+        fi
+        
+        # Read additional digits if needed
+        if [[ "$selection" =~ ^[0-9]$ ]]; then
+            echo -n "$selection"
+            read -r additional_digits
+            selection="$selection$additional_digits"
+        fi
+        
+        if [[ "$selection" =~ ^[0-9]+$ ]] && [[ $selection -ge 1 && $selection -lt $i ]]; then
+            local selected_container="${container_array[$selection]}"
+            interactive_view_container_logs "$selected_container"
+        else
+            echo ""
+            log_error "Invalid selection: $selection"
+            pause_for_input
+            [[ $? -eq 1 ]] && return
+        fi
+    done
+}
+
+# Initialize config if it doesn't exist
+if [[ ! -f "$CONFIG_FILE" ]]; then
+    create_default_config
+fi

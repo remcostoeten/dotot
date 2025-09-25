@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+
+# Script Manager CLI (Script Generator)
+# Interactive tool for generating and managing scripts
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(dirname "$SCRIPT_DIR")"
+MANAGER_DIR="$DOTFILES_DIR/scripts/script-generator"
+
+# Source shared helpers
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+# Check if Script Generator logic exists
+if [[ ! -f "$MANAGER_DIR/script-generator-logic" ]]; then
+    log_error "Script Generator logic not found at: $MANAGER_DIR/script-generator-logic"
+    exit 1
+fi
+
+function show_usage() {
+    if [[ -f "$MANAGER_DIR/script-generator-help" ]]; then
+        source "$MANAGER_DIR/script-generator-help"
+    else
+        echo ""
+        echo "╭─────────────────────────────────────────────────────────────────╮"
+        echo "│                 $(tput bold)$(tput setaf 6)Script Manager v1.0.0$(tput sgr0)                          │"
+        echo "╰─────────────────────────────────────────────────────────────────╯"
+        echo ""
+        echo "$(tput setaf 4)Description:$(tput sgr0) Interactive tool for generating and managing scripts"
+        echo ""
+        echo "$(tput setaf 4)Usage:$(tput sgr0) script-manager [OPTIONS]"
+        echo ""
+        echo "$(tput setaf 6)💡 Type $(tput bold)script-manager$(tput sgr0)$(tput setaf 6) to get started!$(tput sgr0)"
+        echo ""
+    fi
+}
+
+# Main command dispatcher
+case "${1:-}" in
+    "--help"|"-h"|"help")
+        show_usage
+        ;;
+    "")
+        # Run interactive manager
+        source "$MANAGER_DIR/script-generator-logic"
+        ;;
+    *)
+        log_error "Unknown option: $1"
+        echo ""
+        show_usage
+        exit 1
+        ;;
+esac

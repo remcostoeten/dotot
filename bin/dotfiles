@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+
+# Dotfiles Manager CLI
+# Interactive tool for managing dotfiles, scripts, and configurations
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(dirname "$SCRIPT_DIR")"
+MANAGER_DIR="$DOTFILES_DIR/scripts/dotfiles-manager"
+
+# Source shared helpers
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+# Check if Dotfiles Manager logic exists
+if [[ ! -f "$MANAGER_DIR/dotfiles-manager-logic" ]]; then
+    log_error "Dotfiles Manager logic not found at: $MANAGER_DIR/dotfiles-manager-logic"
+    exit 1
+fi
+
+function show_usage() {
+    echo ""
+    echo "╭─────────────────────────────────────────────────────────────────╮"
+    echo "│                 $(tput bold)$(tput setaf 6)Dotfiles Manager v1.0.0$(tput sgr0)                         │"
+    echo "╰─────────────────────────────────────────────────────────────────╯"
+    echo ""
+    echo "$(tput setaf 4)Description:$(tput sgr0) Interactive management tool for your dotfiles ecosystem"
+    echo ""
+    echo "$(tput setaf 4)Usage:$(tput sgr0) dotfiles [OPTIONS]"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) COMMANDS $(tput sgr0)$(tput setaf 3)───────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "(default)" "Interactive mode" "Launch the interactive manager"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--help, -h" "Show this help" "Display help information"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) FEATURES $(tput sgr0)$(tput setaf 3)──────────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)✓$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Script Management" "View, create, and manage scripts"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)⚙$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Configuration" "Manage aliases and settings"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 3)🔗$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Symlink Management" "Create and maintain symlinks"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)📦$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "Package Tools" "Install and manage tools"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) EXAMPLES $(tput sgr0)$(tput setaf 3)───────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%s$(tput sgr0)\\n" "dotfiles"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 7)%s$(tput sgr0)\\n" "  ↳ Start interactive dotfiles management"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%s$(tput sgr0)\\n" "dotfiles --help"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 7)%s$(tput sgr0)\\n" "  ↳ Show this help message"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 6)🚀 Ready to manage your dotfiles like a pro?$(tput sgr0)"
+    echo "$(tput setaf 6)💡 Type $(tput bold)dotfiles$(tput sgr0)$(tput setaf 6) to get started!$(tput sgr0)"
+    echo ""
+}
+
+# Main command dispatcher
+case "${1:-}" in
+    "--help"|"-h"|"help")
+        show_usage
+        ;;
+    "")
+        # Run interactive manager
+        source "$MANAGER_DIR/dotfiles-manager-logic"
+        ;;
+    *)
+        log_error "Unknown option: $1"
+        echo ""
+        show_usage
+        exit 1
+        ;;
+esac

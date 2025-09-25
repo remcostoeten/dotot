@@ -1,0 +1,479 @@
+#!/usr/bin/env bash
+
+# Dotfiles Manager Logic
+# Interactive dotfiles management tool with organized menus and script management
+
+set -euo pipefail
+
+# Get the directory structure
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(cd "$SCRIPT_DIR/../../" && pwd)"
+
+# Source required utilities
+if [[ -f "$DOTFILES_DIR/core/colors.sh" ]]; then
+    source "$DOTFILES_DIR/core/colors.sh"
+elif [[ -f "$DOTFILES_DIR/core/utils.sh" ]]; then
+    source "$DOTFILES_DIR/core/utils.sh"
+fi
+
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+if [[ -f "$SCRIPT_DIR/dotfiles-manager-help" ]]; then
+    source "$SCRIPT_DIR/dotfiles-manager-help"
+fi
+
+# Global state
+declare -a MENU_STACK=()
+declare -a SCRIPT_INVENTORY=()
+declare CURRENT_MENU="main"
+declare -A REGISTERED_FEATURES=()
+
+# Error handling helpers
+function validateDirectoryExists() {
+    local dir="$1"
+    if [[ ! -d "$dir" ]]; then
+        log_error "Directory not found: $dir"
+        return 1
+    fi
+    return 0
+}
+
+function handleMissingDependency() {
+    local cmd="$1"
+    local package="${2:-$1}"
+    
+    if ! command -v "$cmd" &> /dev/null; then
+        log_error "Required dependency '$cmd' is not installed"
+        log_info "Install with: sudo apt install $package  # or equivalent for your system"
+        return 1
+    fi
+    return 0
+}
+
+# TResult-style return handling for internal functions
+function createResult() {
+    local success="$1"
+    local value="${2:-}"
+    local error="${3:-}"
+    
+    if [[ "$success" == "true" ]]; then
+        echo "ok:true:value:$value"
+    else
+        echo "ok:false:error:$error"
+    fi
+}
+
+function parseResult() {
+    local result="$1"
+    local field="$2"  # "ok", "value", or "error"
+    
+    case "$field" in
+        "ok")
+            echo "${result}" | cut -d':' -f2
+            ;;
+        "value")
+            if [[ "$(echo "$result" | cut -d':' -f2)" == "true" ]]; then
+                echo "${result}" | cut -d':' -f4-
+            fi
+            ;;
+        "error")
+            if [[ "$(echo "$result" | cut -d':' -f2)" == "false" ]]; then
+                echo "${result}" | cut -d':' -f4-
+            fi
+            ;;
+    esac
+}
+
+# Extensibility system for future modules
+function registerFeature() {
+    local menu_name="$1"
+    local callback_fn="$2"
+    local description="${3:-Custom feature}"
+    
+    if [[ -z "$menu_name" ]] || [[ -z "$callback_fn" ]]; then
+        log_error "registerFeature requires menu_name and callback_fn"
+        return 1
+    fi
+    
+    # Validate callback function exists
+    if ! declare -f "$callback_fn" > /dev/null; then
+        log_error "Callback function '$callback_fn' does not exist"
+        return 1
+    fi
+    
+    REGISTERED_FEATURES["$menu_name"]="$callback_fn:$description"
+    log_info "Registered feature '$menu_name' with callback '$callback_fn'"
+    return 0
+}
+
+function getRegisteredFeatures() {
+    local menu_context="${1:-main}"
+    
+    for feature_name in "${!REGISTERED_FEATURES[@]}"; do
+        if [[ "$feature_name" == "$menu_context"* ]]; then
+            local callback_info="${REGISTERED_FEATURES[$feature_name]}"
+            local callback_fn="${callback_info%%:*}"
+            local description="${callback_info#*:}"
+            echo "$feature_name:$callback_fn:$description"
+        fi
+    done
+}
+
+# Load additional modules if they exist
+function loadModules() {
+    local modules_dir="$SCRIPT_DIR/modules"
+    
+    if [[ -d "$modules_dir" ]]; then
+        while IFS= read -r -d '' module; do
+            if [[ -f "$module" ]] && [[ -r "$module" ]]; then
+                log_info "Loading module: $(basename "$module")"
+                source "$module" || log_warn "Failed to load module: $module"
+            fi
+        done < <(find "$modules_dir" -name "*.sh" -type f -print0 2>/dev/null || true)
+    fi
+}
+
+# Cleanup function
+function cleanup() {
+    clear
+    echo ""
+    echo "$(cyan "Thanks for using Dotfiles Manager!")"
+    echo ""
+    exit 0
+}
+
+# Set up signal handling
+trap cleanup SIGINT SIGTERM
+
+function showWelcome() {
+    clear
+    echo ""
+    echo "$(bold "$(cyan "╭─────────────────────────────────────────────────────────────────╮")")"
+    echo "$(bold "$(cyan "│                                                                 │")")"
+    echo "$(bold "$(cyan "│")") $(bold "$(blue "                  🏠 DOTFILES MANAGER 🏠                       ")") $(bold "$(cyan "│")")"
+    echo "$(bold "$(cyan "│                                                                 │")")"
+    echo "$(bold "$(cyan "╰─────────────────────────────────────────────────────────────────╯")")"
+    echo ""
+    echo "$(bold "$(green "Welcome to your interactive dotfiles management center!")")"
+    echo ""
+    echo "This tool helps you:"
+    echo "  $(blue "📜") Manage and execute scripts"
+    echo "  $(green "⚙️")  Configure aliases and settings"
+    echo "  $(yellow "🔗") Handle symbolic links"
+    echo "  $(magenta "📦") Install and maintain packages"
+    echo ""
+    echo "$(dim "Navigation: Use numbers to select, 'q' to quit, 'h' for help")"
+    echo ""
+}
+
+function printMenuBox() {
+    local title="$1"
+    shift
+    local options=("$@")
+    
+    echo ""
+    echo "$(bold "$(cyan "╭─────────────────────────────────────────────────────────────────╮")")"
+    echo "$(bold "$(cyan "│")") $(bold "$(blue "$title")") $(printf "%*s" $((63 - ${#title})) "") $(bold "$(cyan "│")")"
+    echo "$(bold "$(cyan "╰─────────────────────────────────────────────────────────────────╯")")"
+    echo ""
+    
+    local i=1
+    for option in "${options[@]}"; do
+        if [[ "$option" == "---" ]]; then
+            echo "$(dim "    ────────────────────────────────────────────────")"
+        else
+            printf "  $(bold "$(yellow "%2d.")")  $(green "%s")\n" "$i" "$option"
+            ((i++))
+        fi
+    done
+    
+    echo ""
+    echo "$(dim "    q) Quit    h) Help    b) Back")"
+    echo ""
+}
+
+function validateNumericChoice() {
+    local choice="$1"
+    local max="$2"
+    
+    if [[ "$choice" =~ ^[0-9]+$ ]] && [[ "$choice" -ge 1 ]] && [[ "$choice" -le "$max" ]]; then
+        return 0
+    else
+        return 1
+    fi
+}
+
+function collectScriptInventory() {
+    SCRIPT_INVENTORY=()
+    
+    # Validate base directories exist
+    if ! validateDirectoryExists "$DOTFILES_DIR"; then
+        return 1
+    fi
+    
+    # Add standalone scripts from scripts/ directory
+    if validateDirectoryExists "$DOTFILES_DIR/scripts"; then
+        while IFS= read -r -d '' script; do
+            local basename=$(basename "$script")
+            # Skip underscore-prefixed directories and manager directories
+            if [[ ! "$basename" =~ ^_ ]] && [[ ! "$basename" =~ -manager$ ]]; then
+                SCRIPT_INVENTORY+=("SCRIPT:$script")
+            fi
+        done < <(find "$DOTFILES_DIR/scripts" -maxdepth 1 -name "*.sh" -type f -print0 2>/dev/null || true)
+    fi
+    
+    # Add complex tools (directories with *-logic files)
+    if validateDirectoryExists "$DOTFILES_DIR/scripts"; then
+        while IFS= read -r -d '' tool_dir; do
+            local basename=$(basename "$tool_dir")
+            # Skip underscore-prefixed directories
+            if [[ ! "$basename" =~ ^_ ]] && [[ -f "$tool_dir/${basename}-logic" ]]; then
+                SCRIPT_INVENTORY+=("TOOL:$tool_dir")
+            fi
+        done < <(find "$DOTFILES_DIR/scripts" -maxdepth 1 -type d -print0 2>/dev/null || true)
+    fi
+    
+    # Add binary commands from bin/ directory
+    if validateDirectoryExists "$DOTFILES_DIR/bin"; then
+        while IFS= read -r -d '' binary; do
+            local basename=$(basename "$binary")
+            # Skip the dotfiles command itself and generate-script (has its own category)
+            if [[ "$basename" != "dotfiles" ]] && [[ "$basename" != "generate-script" ]]; then
+                SCRIPT_INVENTORY+=("BINARY:$binary")
+            fi
+        done < <(find "$DOTFILES_DIR/bin" -type f -executable -print0 2>/dev/null || true)
+    fi
+    
+    return 0
+}
+
+function scriptsMenu() {
+    collectScriptInventory
+    
+    local menu_options=()
+    local script_paths=()
+    
+    # Organize by type
+    local has_scripts=false
+    local has_tools=false
+    local has_binaries=false
+    
+    # Check what we have
+    for item in "${SCRIPT_INVENTORY[@]}"; do
+        local type="${item%%:*}"
+        case "$type" in
+            "SCRIPT") has_scripts=true ;;
+            "TOOL") has_tools=true ;;
+            "BINARY") has_binaries=true ;;
+        esac
+    done
+    
+    # Build the menu
+    if [[ "$has_scripts" == "true" ]]; then
+        menu_options+=("$(bold "$(blue "--- Standalone Scripts ---")")")
+        for item in "${SCRIPT_INVENTORY[@]}"; do
+            local type="${item%%:*}"
+            local path="${item#*:}"
+            if [[ "$type" == "SCRIPT" ]]; then
+                local basename=$(basename "$path" .sh)
+                menu_options+=("📜 $basename")
+                script_paths+=("$path")
+            fi
+        done
+    fi
+    
+    if [[ "$has_tools" == "true" ]]; then
+        [[ ${#menu_options[@]} -gt 0 ]] && menu_options+=("---")
+        menu_options+=("$(bold "$(green "--- Complex Tools ---")")")
+        for item in "${SCRIPT_INVENTORY[@]}"; do
+            local type="${item%%:*}"
+            local path="${item#*:}"
+            if [[ "$type" == "TOOL" ]]; then
+                local basename=$(basename "$path")
+                menu_options+=("🔧 $basename")
+                script_paths+=("$path")
+            fi
+        done
+    fi
+    
+    if [[ "$has_binaries" == "true" ]]; then
+        [[ ${#menu_options[@]} -gt 0 ]] && menu_options+=("---")
+        menu_options+=("$(bold "$(yellow "--- Binary Commands ---")")")
+        for item in "${SCRIPT_INVENTORY[@]}"; do
+            local type="${item%%:*}"
+            local path="${item#*:}"
+            if [[ "$type" == "BINARY" ]]; then
+                local basename=$(basename "$path")
+                menu_options+=("⚡ $basename")
+                script_paths+=("$path")
+            fi
+        done
+    fi
+    
+    # Add special options
+    [[ ${#menu_options[@]} -gt 0 ]] && menu_options+=("---")
+    menu_options+=("$(bold "$(cyan "🚀 Generate New Script")")")
+    script_paths+=("GENERATE")
+    
+    # Display the menu
+    clear
+    echo ""
+    echo "$(bold "$(blue "Script Management")")"
+    echo ""
+    echo "Available scripts and tools:"
+    
+    local display_count=0
+    local actual_options=()
+    
+    for i in "${!menu_options[@]}"; do
+        local option="${menu_options[$i]}"
+        if [[ "$option" == "---" ]]; then
+            echo "$(dim "    ────────────────────────────────────────────────")"
+        elif [[ "$option" =~ ^$(tput bold) ]]; then
+            echo ""
+            echo "  $option"
+        else
+            ((display_count++))
+            printf "  $(bold "$(yellow "%2d.")")  %s\n" "$display_count" "$option"
+            actual_options+=("$option")
+        fi
+    done
+    
+    echo ""
+    echo "$(dim "    q) Quit    h) Help    b) Back to main menu")"
+    echo ""
+    
+    while true; do
+        read -p "$(bold "Select an option: ")" -r choice
+        
+        case "$choice" in
+            "q"|"Q"|"quit"|"exit")
+                return 2  # Quit
+                ;;
+            "b"|"B"|"back")
+                return 1  # Back
+                ;;
+            "h"|"H"|"help")
+                show_context_help "scripts"
+                echo ""
+                read -p "Press Enter to continue..." -r
+                return 0  # Stay (refresh)
+                ;;
+            *)
+                if validateNumericChoice "$choice" "$display_count"; then
+                    local selected_path="${script_paths[$((choice - 1))]}"
+                    
+                    if [[ "$selected_path" == "GENERATE" ]]; then
+                        echo ""
+                        echo "$(blue "Launching script generator...")"
+                        echo ""
+                        if [[ -x "$DOTFILES_DIR/bin/generate-script" ]]; then
+                            "$DOTFILES_DIR/bin/generate-script"
+                        else
+                            log_error "generate-script not found or not executable"
+                        fi
+                        echo ""
+                        read -p "Press Enter to continue..." -r
+                        return 0  # Refresh
+                    else
+                        echo ""
+                        echo "$(green "Selected:")" "$selected_path"
+                        echo ""
+                        echo "$(dim "Future: Execute, edit, or view options will be added here")"
+                        echo ""
+                        read -p "Press Enter to continue..." -r
+                        return 0  # Stay
+                    fi
+                else
+                    echo "$(red "Invalid choice. Please enter a number between 1 and $display_count.")"
+                fi
+                ;;
+        esac
+    done
+}
+
+function mainMenu() {
+    local menu_options=(
+        "📜 Script Management"
+        "⚙️ Configuration Management"
+        "🔗 Symlink Management" 
+        "📦 Package Tools"
+    )
+    
+    printMenuBox "Main Menu" "${menu_options[@]}"
+    
+    while true; do
+        read -p "$(bold "Select an option: ")" -r choice
+        
+        case "$choice" in
+            "1")
+                local result
+                scriptsMenu
+                result=$?
+                case $result in
+                    1) return 0 ;;  # Back to main
+                    2) return 2 ;;  # Quit
+                    *) return 0 ;;  # Refresh main
+                esac
+                ;;
+            "2"|"3"|"4")
+                echo ""
+                echo "$(yellow "Coming soon!") This feature is under development."
+                echo ""
+                read -p "Press Enter to continue..." -r
+                return 0
+                ;;
+            "q"|"Q"|"quit"|"exit")
+                return 2  # Quit
+                ;;
+            "h"|"H"|"help")
+                show_detailed_help
+                echo ""
+                read -p "Press Enter to continue..." -r
+                return 0
+                ;;
+            *)
+                echo "$(red "Invalid choice. Please enter 1-4, 'q' to quit, or 'h' for help.")"
+                ;;
+        esac
+    done
+}
+
+function eventLoop() {
+    showWelcome
+    
+    while true; do
+        case "$CURRENT_MENU" in
+            "main")
+                mainMenu
+                local result=$?
+                case $result in
+                    2) cleanup ;;  # Quit
+                    *) ;;          # Continue
+                esac
+                ;;
+            *)
+                log_error "Unknown menu state: $CURRENT_MENU"
+                CURRENT_MENU="main"
+                ;;
+        esac
+    done
+}
+
+# Main execution
+function main() {
+    # Verify we have required dependencies
+    if ! command -v tput &> /dev/null; then
+        log_warn "tput not available, colors may not work properly"
+    fi
+    
+    # Load any additional modules
+    loadModules
+    
+    eventLoop
+}
+
+# Start the application
+main "$@"

@@ -1,0 +1,13 @@
+# Temporary files
+tmp/
+
+# Generated config files (user-specific)
+**/config.json
+
+# Logs
+*.log
+.logs/
+
+# OS generated files
+ehthumbs.db
+Thumbs.db

@@ -1,0 +1,578 @@
+#!/usr/bin/env bash
+
+# New Machine Setup Script
+# One-command setup for complete dotfiles environment with Stow packages
+
+set -euo pipefail
+
+# Configuration
+DOTFILES_REPO="${DOTFILES_REPO:-https://github.com/remcostoeten/dot_files.git}"
+DOTFILES_DIR="${DOTFILES_DIR:-$HOME/.config/dot_files}"
+BACKUP_DIR="$HOME/.dotfiles-backup-$(date +%Y%m%d_%H%M%S)"
+LOG_FILE="/tmp/setup-new-machine-$(date +%Y%m%d_%H%M%S).log"
+
+# Global tracking for failed installations
+declare -a FAILED_INSTALLATIONS=()
+declare -a SUCCESSFUL_INSTALLATIONS=()
+
+# Colors and styling
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+MAGENTA='\033[0;35m'
+CYAN='\033[0;36m'
+NC='\033[0m' # No Color
+
+# Logging functions
+log_info() { echo -e "${BLUE}[INFO]${NC} $1" | tee -a "$LOG_FILE"; }
+log_success() { echo -e "${GREEN}[SUCCESS]${NC} $1" | tee -a "$LOG_FILE"; }
+log_warn() { echo -e "${YELLOW}[WARN]${NC} $1" | tee -a "$LOG_FILE"; }
+log_error() { echo -e "${RED}[ERROR]${NC} $1" | tee -a "$LOG_FILE"; }
+log_step() { echo -e "${MAGENTA}[STEP]${NC} $1" | tee -a "$LOG_FILE"; }
+
+# Installation tracking functions
+track_success() {
+    local item="$1"
+    SUCCESSFUL_INSTALLATIONS+=("$item")
+    log_success "✓ $item installed successfully"
+}
+
+track_failure() {
+    local item="$1"
+    local reason="${2:-Unknown error}"
+    FAILED_INSTALLATIONS+=("$item: $reason")
+    log_error "✗ Failed to install $item: $reason"
+}
+
+# Safe command execution
+safe_execute() {
+    local command="$1"
+    local description="$2"
+    local item_name="${3:-$description}"
+    
+    log_info "$description..."
+    if eval "$command" >> "$LOG_FILE" 2>&1; then
+        track_success "$item_name"
+        return 0
+    else
+        track_failure "$item_name" "Command failed: $command"
+        return 1
+    fi
+}
+
+# Header
+show_header() {
+    echo ""
+    echo -e "${CYAN}╭─────────────────────────────────────────────────────────────────╮${NC}"
+    echo -e "${CYAN}│${NC}               ${MAGENTA}🚀 New Machine Dotfiles Setup${NC}                │"
+    echo -e "${CYAN}│${NC}                  ${BLUE}Stow-Managed Configuration${NC}                  │"
+    echo -e "${CYAN}╰─────────────────────────────────────────────────────────────────╯${NC}"
+    echo ""
+}
+
+# Install snap (early in the process)
+install_snap() {
+    log_step "Installing Snap package manager..."
+    
+    if command -v snap &> /dev/null; then
+        log_info "Snap already installed"
+        track_success "snapd"
+        return 0
+    fi
+    
+    if command -v apt &> /dev/null; then
+        safe_execute "sudo apt update" "Updating package lists" "apt-update" || true
+        safe_execute "sudo apt install -y snapd" "Installing snapd" "snapd" || true
+    else
+        log_warn "Non-APT system detected, skipping snap installation"
+        track_failure "snapd" "APT package manager not available"
+    fi
+}
+
+# Check prerequisites
+check_prerequisites() {
+    log_step "Checking prerequisites..."
+    
+    local missing_tools=()
+    
+    # Check essential tools
+    for tool in curl git; do
+        if ! command -v "$tool" &> /dev/null; then
+            missing_tools+=("$tool")
+        fi
+    done
+    
+    if [[ ${#missing_tools[@]} -gt 0 ]]; then
+        log_warn "Missing required tools: ${missing_tools[*]}"
+        log_info "Installing prerequisites..."
+        
+        if command -v apt &> /dev/null; then
+            sudo apt update >> "$LOG_FILE" 2>&1
+            sudo apt install -y curl git stow >> "$LOG_FILE" 2>&1
+        elif command -v pacman &> /dev/null; then
+            sudo pacman -S curl git stow >> "$LOG_FILE" 2>&1
+        elif command -v dnf &> /dev/null; then
+            sudo dnf install curl git stow >> "$LOG_FILE" 2>&1
+        else
+            log_error "Package manager not supported. Please install: ${missing_tools[*]} stow"
+            exit 1
+        fi
+    fi
+    
+    # Check if stow is installed
+    if ! command -v stow &> /dev/null; then
+        log_info "Installing GNU Stow..."
+        if command -v apt &> /dev/null; then
+            sudo apt install -y stow >> "$LOG_FILE" 2>&1
+        elif command -v pacman &> /dev/null; then
+            sudo pacman -S stow >> "$LOG_FILE" 2>&1
+        elif command -v dnf &> /dev/null; then
+            sudo dnf install stow >> "$LOG_FILE" 2>&1
+        else
+            log_error "Please install GNU Stow manually"
+            exit 1
+        fi
+    fi
+    
+    log_success "Prerequisites satisfied"
+}
+
+# Backup existing dotfiles
+backup_existing_configs() {
+    log_step "Backing up existing configurations..."
+    
+    local configs_to_backup=(
+        ".zshrc"
+        ".gitconfig" 
+        ".config/wezterm"
+        ".config/ghostty"
+    )
+    
+    local backup_count=0
+    
+    mkdir -p "$BACKUP_DIR"
+    
+    for config in "${configs_to_backup[@]}"; do
+        local config_path="$HOME/$config"
+        if [[ -e "$config_path" && ! -L "$config_path" ]]; then
+            local backup_path="$BACKUP_DIR/$config"
+            mkdir -p "$(dirname "$backup_path")"
+            cp -r "$config_path" "$backup_path"
+            log_info "Backed up: $config"
+            ((backup_count++))
+        fi
+    done
+    
+    if [[ $backup_count -gt 0 ]]; then
+        log_success "Backed up $backup_count configurations to: $BACKUP_DIR"
+    else
+        log_info "No existing configurations found to backup"
+        rm -rf "$BACKUP_DIR"
+    fi
+}
+
+# Clone or update dotfiles repository
+setup_repository() {
+    log_step "Setting up dotfiles repository..."
+    
+    if [[ -d "$DOTFILES_DIR" ]]; then
+        log_info "Dotfiles directory exists, updating..."
+        cd "$DOTFILES_DIR"
+        git fetch origin
+        git reset --hard origin/main
+        log_success "Updated repository"
+    else
+        log_info "Cloning dotfiles repository..."
+        git clone "$DOTFILES_REPO" "$DOTFILES_DIR"
+        log_success "Cloned repository"
+    fi
+    
+    cd "$DOTFILES_DIR"
+}
+
+# Install modern package managers and tools
+install_modern_tools() {
+    log_step "Installing modern package managers and tools..."
+    
+    # Install pnpm (if npm is available)
+    if command -v npm &> /dev/null; then
+        log_info "npm found, installing pnpm..."
+        if safe_execute "npm install -g pnpm" "Installing pnpm globally" "pnpm"; then
+            log_success "pnpm installed successfully"
+        fi
+    else
+        log_warn "npm not available, skipping pnpm installation"
+        track_failure "pnpm" "npm not available"
+    fi
+    
+    # Install bun
+    if ! command -v bun &> /dev/null; then
+        log_info "Installing Bun runtime..."
+        if safe_execute "curl -fsSL https://bun.sh/install | bash" "Installing Bun runtime" "bun"; then
+            # Add bun to PATH for current session
+            export PATH="$HOME/.bun/bin:$PATH"
+            log_success "Bun runtime installed"
+            log_info "Note: Add ~/.bun/bin to your PATH in shell configuration"
+        fi
+    else
+        log_info "Bun already installed"
+        track_success "bun"
+    fi
+}
+
+# Install system dependencies
+install_dependencies() {
+    log_step "Installing system dependencies..."
+    
+    if [[ -x "./scripts/install-dependencies.sh" ]]; then
+        log_info "Running comprehensive dependency installation..."
+        # Use --all flag for automatic installation
+        if ./scripts/install-dependencies.sh --all >> "$LOG_FILE" 2>&1; then
+            log_success "System dependencies installed successfully"
+            track_success "system-dependencies"
+        else
+            log_warn "Some dependencies may have failed to install (check log for details)"
+            track_failure "system-dependencies" "Some packages failed (non-critical)"
+        fi
+    else
+        log_warn "Dependency installer not found, skipping..."
+        track_failure "system-dependencies" "install-dependencies.sh not found"
+    fi
+}
+
+# Setup Stow packages
+setup_stow_packages() {
+    log_step "Setting up Stow packages..."
+    
+    # Make stow script executable
+    chmod +x ./stow
+    
+    # Show available packages
+    log_info "Available packages:"
+    ./stow list | grep -E "(wezterm|ghostty|zsh|git)" || true
+    
+    echo ""
+    log_info "Installing essential packages..."
+    
+    # Install essential packages with conflict handling
+    if ./stow backup; then
+        log_success "Created backup of existing configurations"
+    fi
+    
+    # Install packages one by one with better error handling
+    local packages=("git" "zsh" "wezterm" "ghostty")
+    local installed_count=0
+    
+    for package in "${packages[@]}"; do
+        log_info "Installing package: $package"
+        if ./stow install "$package"; then
+            log_success "✓ $package installed"
+            ((installed_count++))
+        else
+            log_warn "⚠ $package installation failed (conflicts may exist)"
+            # Try to resolve conflicts automatically
+            log_info "Attempting to resolve conflicts for $package..."
+            
+            # Remove existing configs that might conflict
+            case "$package" in
+                "zsh")
+                    [[ -f "$HOME/.zshrc" && ! -L "$HOME/.zshrc" ]] && mv "$HOME/.zshrc" "$HOME/.zshrc.backup"
+                    ;;
+                "git")
+                    [[ -f "$HOME/.gitconfig" && ! -L "$HOME/.gitconfig" ]] && mv "$HOME/.gitconfig" "$HOME/.gitconfig.backup"
+                    ;;
+                "wezterm")
+                    [[ -d "$HOME/.config/wezterm" && ! -L "$HOME/.config/wezterm" ]] && mv "$HOME/.config/wezterm" "$HOME/.config/wezterm.backup"
+                    ;;
+                "ghostty")
+                    [[ -d "$HOME/.config/ghostty" && ! -L "$HOME/.config/ghostty" ]] && mv "$HOME/.config/ghostty" "$HOME/.config/ghostty.backup"
+                    ;;
+            esac
+            
+            # Retry installation
+            if ./stow install "$package"; then
+                log_success "✓ $package installed (after conflict resolution)"
+                ((installed_count++))
+            else
+                log_error "✗ $package installation still failed"
+            fi
+        fi
+    done
+    
+    log_success "Installed $installed_count/$((${#packages[@]}))} packages"
+    
+    # Show final status
+    echo ""
+    log_info "Final package status:"
+    ./stow list
+}
+
+# Setup shell integration
+setup_shell_integration() {
+    log_step "Setting up shell integration..."
+    
+    local zshrc="$HOME/.zshrc"
+    
+    # If .zshrc is now a symlink from stow, we need to handle this differently
+    if [[ -L "$zshrc" ]]; then
+        log_info ".zshrc is managed by Stow - shell integration should be automatic"
+    else
+        # Add integration to existing or new .zshrc
+        local dotfiles_config="
+# ========================================
+# Dotfiles Configuration
+# ========================================
+export DOTFILES=\"$DOTFILES_DIR\"
+export PATH=\"\$DOTFILES/bin:\$PATH\"
+
+# Load dotfiles core system
+if [[ -f \"\$DOTFILES/core/init.sh\" ]]; then
+    source \"\$DOTFILES/core/init.sh\"
+fi
+"
+        
+        if [[ ! -f "$zshrc" ]]; then
+            echo "$dotfiles_config" > "$zshrc"
+            log_success "Created .zshrc with dotfiles integration"
+        elif ! grep -q "# Dotfiles Configuration" "$zshrc" 2>/dev/null; then
+            echo "$dotfiles_config" >> "$zshrc"
+            log_success "Added dotfiles integration to existing .zshrc"
+        else
+            log_info "Shell integration already configured"
+        fi
+    fi
+    
+    # Make bin scripts executable
+    chmod +x "$DOTFILES_DIR"/bin/* 2>/dev/null || true
+    log_success "Shell integration configured"
+}
+
+# Verify installation
+verify_installation() {
+    log_step "Verifying installation..."
+    
+    # Test environment setup
+    export DOTFILES="$DOTFILES_DIR"
+    export PATH="$DOTFILES/bin:$PATH"
+    
+    local verification_passed=true
+    
+    # Check if Stow packages are properly linked
+    log_info "Checking Stow package links..."
+    
+    local expected_links=(
+        "$HOME/.gitconfig"
+        "$HOME/.config/wezterm"
+        "$HOME/.config/ghostty"
+    )
+    
+    for link in "${expected_links[@]}"; do
+        if [[ -L "$link" ]]; then
+            log_success "✓ $link -> $(readlink "$link")"
+        else
+            log_warn "⚠ $link not linked"
+        fi
+    done
+    
+    # Test custom scripts
+    log_info "Testing custom scripts..."
+    for script in docker-manager generate-script; do
+        if command -v "$script" &> /dev/null; then
+            log_success "✓ $script available"
+        else
+            log_warn "⚠ $script not in PATH"
+            verification_passed=false
+        fi
+    done
+    
+    # Check core system
+    if [[ -f "$DOTFILES_DIR/core/init.sh" ]]; then
+        log_success "✓ Core initialization system found"
+    else
+        log_warn "⚠ Core system not found"
+        verification_passed=false
+    fi
+    
+    if [[ "$verification_passed" == true ]]; then
+        log_success "Installation verification passed"
+        return 0
+    else
+        log_warn "Installation verification completed with warnings"
+        return 1
+    fi
+}
+
+# Show installation summary
+show_installation_summary() {
+    echo ""
+    echo -e "${CYAN}╭─────────────────────────────────────────────────────────────────╮${NC}"
+    echo -e "${CYAN}│${NC}                ${MAGENTA}📊 Installation Summary${NC}                     │"
+    echo -e "${CYAN}╰─────────────────────────────────────────────────────────────────╯${NC}"
+    echo ""
+    
+    # Show successful installations
+    if [[ ${#SUCCESSFUL_INSTALLATIONS[@]} -gt 0 ]]; then
+        log_success "✅ Successfully Installed (${#SUCCESSFUL_INSTALLATIONS[@]}):"
+        for item in "${SUCCESSFUL_INSTALLATIONS[@]}"; do
+            echo "    ✓ $item"
+        done
+        echo ""
+    fi
+    
+    # Show failed installations
+    if [[ ${#FAILED_INSTALLATIONS[@]} -gt 0 ]]; then
+        log_warn "⚠️ Failed Installations (${#FAILED_INSTALLATIONS[@]}):"
+        for item in "${FAILED_INSTALLATIONS[@]}"; do
+            echo "    ✗ $item"
+        done
+        echo ""
+        log_info "💡 Note: These failures are non-critical and the setup will continue to work."
+        log_info "📋 Check the log file for detailed error information: $LOG_FILE"
+        echo ""
+    fi
+    
+    # Overall status
+    local total_attempts=$((${#SUCCESSFUL_INSTALLATIONS[@]} + ${#FAILED_INSTALLATIONS[@]}))
+    if [[ ${#FAILED_INSTALLATIONS[@]} -eq 0 ]]; then
+        log_success "🎆 All installations completed successfully! ($total_attempts/$total_attempts)"
+    else
+        log_info "📊 Setup completed: ${#SUCCESSFUL_INSTALLATIONS[@]}/$total_attempts successful"
+    fi
+}
+
+# Show completion message
+show_completion() {
+    echo ""
+    echo -e "${CYAN}╭─────────────────────────────────────────────────────────────────╮${NC}"
+    echo -e "${CYAN}│${NC}                    ${GREEN}Setup Complete!${NC}                          │"
+    echo -e "${CYAN}╰─────────────────────────────────────────────────────────────────╯${NC}"
+    echo ""
+    
+    log_success "🎉 Dotfiles setup completed!"
+    echo ""
+    echo -e "${BLUE}📁 Dotfiles Location:${NC} $DOTFILES_DIR"
+    if [[ -d "$BACKUP_DIR" ]]; then
+        echo -e "${BLUE}💾 Backup Location:${NC} $BACKUP_DIR"
+    fi
+    echo -e "${BLUE}📄 Setup Log:${NC} $LOG_FILE"
+    echo ""
+    
+    log_info "🎯 What's configured:"
+    echo "  ✓ Git configuration and aliases"
+    echo "  ✓ Zsh shell with custom aliases"
+    echo "  ✓ WezTerm with modular config & theme toggling (F12)"
+    echo "  ✓ Ghostty terminal configuration"
+    echo "  ✓ Custom scripts (docker-manager, generate-script)"
+    echo "  ✓ Modern package managers (pnpm, bun)"
+    echo "  ✓ Snap package manager"
+    echo ""
+    
+    log_info "🚀 Next steps:"
+    echo "  1. Restart your terminal or run: source ~/.zshrc"
+    echo "  2. Test WezTerm theme toggling with F12"
+    echo "  3. Run: ./stow list  # to see package status"
+    echo "  4. Run: docker-manager help  # to test custom scripts"
+    if command -v bun &> /dev/null; then
+        echo "  5. Run: bun --version  # to test Bun installation"
+    fi
+    if command -v pnpm &> /dev/null; then
+        echo "  6. Run: pnpm --version  # to test pnpm installation"
+    fi
+    echo ""
+    
+    log_info "📚 Manage your dotfiles:"
+    echo "  cd $DOTFILES_DIR"
+    echo "  ./stow install package_name    # Install new packages"
+    echo "  ./stow remove package_name     # Remove packages"
+    echo "  ./stow list                    # Show package status"
+    echo ""
+    
+    log_info "🌟 Your development environment is ready!"
+}
+
+# Main function
+main() {
+    # Initialize logging
+    echo "=== Setup New Machine Started at $(date) ===" > "$LOG_FILE"
+    
+    show_header
+    
+    # Early installations
+    install_snap
+    echo ""
+    
+    check_prerequisites
+    echo ""
+    
+    backup_existing_configs
+    echo ""
+    
+    setup_repository
+    echo ""
+    
+    install_dependencies
+    echo ""
+    
+    install_modern_tools
+    echo ""
+    
+    setup_stow_packages
+    echo ""
+    
+    setup_shell_integration
+    echo ""
+    
+    verify_installation
+    echo ""
+    
+    show_installation_summary
+    echo ""
+    
+    show_completion
+    
+    echo "=== Setup New Machine Completed at $(date) ===" >> "$LOG_FILE"
+}
+
+# Help function
+show_help() {
+    echo "Enhanced New Machine Setup Script"
+    echo ""
+    echo "Usage: $0 [OPTIONS]"
+    echo ""
+    echo "Environment Variables:"
+    echo "  DOTFILES_REPO    Repository URL (default: https://github.com/remcostoeten/dot_files.git)"
+    echo "  DOTFILES_DIR     Installation directory (default: ~/.config/dot_files)"
+    echo ""
+    echo "This script will automatically:"
+    echo "  1. Install Snap package manager"
+    echo "  2. Install prerequisites (git, stow, curl, etc.)"
+    echo "  3. Backup existing configurations"
+    echo "  4. Clone/update dotfiles repository"
+    echo "  5. Install ALL system dependencies automatically (with progress indicators)"
+    echo "  6. Install modern package managers (pnpm, bun)"
+    echo "  7. Setup Stow packages (git, zsh, wezterm, ghostty)"
+    echo "  8. Configure shell integration"
+    echo "  9. Verify installation"
+    echo "  10. Show detailed installation summary"
+    echo ""
+    echo "Features:"
+    echo "  • Non-failing installations (continues on errors)"
+    echo "  • Comprehensive logging to /tmp/setup-new-machine-*.log"
+    echo "  • Progress tracking with success/failure summary"
+    echo "  • Automatic installation of pnpm (if npm available)"
+    echo "  • Automatic installation of bun runtime"
+    echo "  • Early snap installation for package management"
+    echo ""
+}
+
+# Parse arguments
+case "${1:-}" in
+    --help|-h|help)
+        show_help
+        exit 0
+        ;;
+    *)
+        main "$@"
+        ;;
+esac

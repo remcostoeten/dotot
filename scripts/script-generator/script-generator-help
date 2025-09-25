@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+
+# Script Generator Help Menu
+# Provides colorized help and architecture information
+
+set -euo pipefail
+
+# Load shared helpers
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(cd "$SCRIPT_DIR/../../" && pwd)"
+
+if [[ -f "$DOTFILES_DIR/scripts/_shared/helpers.sh" ]]; then
+    source "$DOTFILES_DIR/scripts/_shared/helpers.sh"
+fi
+
+function print_script_generator_help() {
+    echo ""
+    echo "╭─────────────────────────────────────────────────────────────────╮"
+    echo "│                 $(tput bold)$(tput setaf 6)Script Generator v1.0$(tput sgr0)                    │"
+    echo "╰─────────────────────────────────────────────────────────────────╯"
+    echo ""
+    echo "$(tput setaf 4)Description:$(tput sgr0) Interactive tool for generating standardized scripts"
+    echo ""
+    echo "$(tput setaf 4)Usage:$(tput sgr0) generate-script [OPTIONS]"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) COMMANDS $(tput sgr0)$(tput setaf 3)───────────────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "(default)" "Interactive generation" "Create new scripts interactively"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--list, -l" "List generated scripts" "Show previously created scripts"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "--help, -h" "Show this help" "Display help information"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 3)┌─$(tput bold) SUPPORTED LANGUAGES $(tput sgr0)$(tput setaf 3)─────────────────────────────────────────$(tput sgr0)"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 2)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "bash" "Shell scripting" "Functional Bash with error handling"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 3)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "python" "Python 3" "Object-oriented with JSON config"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 4)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "typescript" "TypeScript" "Type-safe with modern syntax"
+    printf "$(tput setaf 3)│$(tput sgr0) $(tput setaf 5)%-12s$(tput sgr0) $(tput setaf 6)%-25s$(tput sgr0) $(tput setaf 4)%s$(tput sgr0)\\n" "javascript" "JavaScript/Node.js" "Modern ES6+ compatible"
+    echo "$(tput setaf 3)│$(tput sgr0)"
+    echo "$(tput setaf 3)└─────────────────────────────────────────────────────────────────$(tput sgr0)"
+    echo ""
+    
+    echo "$(tput setaf 6)🚀 Ready to create your next epic script?$(tput sgr0)"
+    echo "$(tput setaf 6)💡 All generated scripts follow the same architecture patterns$(tput sgr0)"
+    echo "$(tput setaf 6)🎯 Type $(tput bold)generate-script$(tput sgr0)$(tput setaf 6) to get started!$(tput sgr0)"
+    echo ""
+}

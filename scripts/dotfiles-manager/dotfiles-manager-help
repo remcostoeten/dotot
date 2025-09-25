@@ -1,0 +1,339 @@
+#!/usr/bin/env bash
+
+# Dotfiles Manager Help System
+# Provides comprehensive help and documentation
+
+function show_detailed_help() {
+    cat << 'EOF'
+╭─────────────────────────────────────────────────────────────────╮
+│                    DOTFILES MANAGER HELP                       │
+╰─────────────────────────────────────────────────────────────────╯
+
+OVERVIEW
+--------
+The Dotfiles Manager is an interactive command-line tool designed to help you
+manage your entire dotfiles ecosystem efficiently. It provides a unified
+interface for scripts, configurations, aliases, and package management.
+
+NAVIGATION
+----------
+• Use arrow keys or number selection to navigate menus
+• Press 'q' or 'quit' to exit any menu
+• Press 'b' or 'back' to return to previous menu
+• Press 'h' or 'help' for context-sensitive help
+
+MAIN FEATURES
+-------------
+
+📜 SCRIPT MANAGEMENT
+   • View all available scripts organized by type
+   • Execute scripts directly from the interface
+   • Generate new scripts using templates
+   • Edit existing scripts with your preferred editor
+
+⚙️ CONFIGURATION MANAGEMENT  
+   • Manage shell aliases and functions
+   • Edit dotfiles and configuration files
+   • View current configuration status
+   • Backup and restore configurations
+
+🔗 SYMLINK MANAGEMENT
+   • Create and manage symbolic links
+   • Verify link integrity
+   • Batch operations for multiple files
+   • Safe link removal and cleanup
+
+📦 PACKAGE TOOLS
+   • Install development tools and utilities
+   • Manage package dependencies
+   • Update and maintain system packages
+   • Custom package lists and profiles
+
+SCRIPT TYPES
+------------
+The manager recognizes several types of scripts:
+
+STANDALONE SCRIPTS (.sh files)
+   • Located in scripts/ directory
+   • Executable shell scripts for common tasks
+   • Examples: bootstrap.sh, install-dependencies.sh
+
+COMPLEX TOOLS (manager directories)
+   • Multi-file tools with logic and help components
+   • Examples: docker-manager/, script-generator/
+   • Follow the pattern: tool-name/{tool-name}-logic
+
+BINARY COMMANDS (bin/ executables)
+   • Direct command-line tools
+   • Available globally when bin/ is in PATH
+   • Examples: generate-script, docker-manager
+
+CONFIGURATION FILES
+-------------------
+Configuration files are organized by application:
+
+SHELL CONFIGURATION
+   • .zshrc - Main shell configuration
+   • aliases/ - Command aliases by category
+   • core/ - Shell utilities and functions
+
+APPLICATION CONFIGS
+   • packages/ - Application-specific configs
+   • Git, terminal, and tool configurations
+   • Stow-managed symlink targets
+
+KEYBOARD SHORTCUTS
+------------------
+Within the interactive manager:
+
+GLOBAL SHORTCUTS
+   h, ?        Show help for current screen
+   q, Q, Ctrl+C Exit application
+   b, B        Back to previous menu
+   r, R        Refresh current view
+   
+MENU NAVIGATION  
+   ↑, ↓        Navigate menu items
+   1-9         Quick select by number
+   Enter       Select highlighted item
+   Space       Toggle selection (multi-select)
+
+SCRIPT ACTIONS
+   e, E        Edit script in $EDITOR
+   v, V        View script contents
+   x, X        Execute script
+   i, I        Show script information
+
+ADVANCED USAGE
+--------------
+
+ENVIRONMENT VARIABLES
+   DOTFILES_EDITOR    Preferred editor (default: $EDITOR)
+   DOTFILES_PAGER     Preferred pager (default: $PAGER)
+   DOTFILES_TERMINAL  Terminal for script execution
+
+INTEGRATION WITH EXISTING TOOLS
+   • Works with existing generate-script tool
+   • Integrates with docker-manager
+   • Respects stow package management
+   • Compatible with existing alias system
+
+EXTENDING THE MANAGER
+   • Add custom modules in scripts/dotfiles-manager/modules/
+   • Register new menu items via configuration
+   • Create custom script templates
+   • Add application-specific managers
+
+TROUBLESHOOTING
+---------------
+
+COMMON ISSUES
+   • Permission denied: Check file permissions with chmod +x
+   • Command not found: Ensure bin/ is in your PATH
+   • Missing dependencies: Run install-dependencies.sh
+   • Script execution fails: Check script logs and permissions
+
+DEBUG MODE
+   Set DOTFILES_DEBUG=1 to enable verbose logging:
+   $ DOTFILES_DEBUG=1 dotfiles
+
+LOG FILES
+   • ~/.config/dotfiles/logs/ - Application logs
+   • /tmp/dotfiles-* - Temporary operation logs
+
+GETTING HELP
+   • Type 'h' in any menu for context help
+   • Check script documentation in _docs/
+   • Review individual script help: script-name --help
+
+EXAMPLES
+--------
+
+BASIC USAGE
+   $ dotfiles                    # Start interactive manager
+   $ dotfiles --help             # Show usage information
+
+DIRECT SCRIPT ACCESS
+   $ generate-script             # Create new script
+   $ docker-manager              # Manage Docker resources
+
+CONFIGURATION MANAGEMENT
+   $ stow <package>              # Link configuration files
+   $ source ~/.zshrc             # Reload shell configuration
+
+VERSION INFORMATION
+-------------------
+Dotfiles Manager v1.0.0
+Part of the unified dotfiles architecture
+Compatible with Bash 4.0+ and Zsh
+
+For more information, visit the project documentation or run individual
+commands with --help for specific usage instructions.
+
+EOF
+}
+
+# Show specific help based on context
+function show_context_help() {
+    local context="${1:-general}"
+    
+    case "$context" in
+        "scripts")
+            show_scripts_help
+            ;;
+        "config")
+            show_config_help
+            ;;
+        "symlinks")
+            show_symlinks_help
+            ;;
+        "packages")
+            show_packages_help
+            ;;
+        *)
+            show_detailed_help
+            ;;
+    esac
+}
+
+function show_scripts_help() {
+    cat << 'EOF'
+╭─────────────────────────────────────────────────────────────────╮
+│                      SCRIPT MANAGEMENT HELP                     │
+╰─────────────────────────────────────────────────────────────────╯
+
+SCRIPT ORGANIZATION
+-------------------
+Scripts are organized into three categories:
+
+1. STANDALONE SCRIPTS (.sh files in scripts/)
+   • Single-purpose shell scripts
+   • Examples: bootstrap.sh, install-dependencies.sh
+   • Direct execution: ./script-name.sh
+
+2. COMPLEX TOOLS (directories with *-logic files)
+   • Multi-component tools with help and logic separation
+   • Examples: docker-manager/, script-generator/
+   • Structure: tool-name/{tool-name}-logic, {tool-name}-help
+
+3. BINARY COMMANDS (files in bin/)
+   • Direct command-line executables
+   • Available globally when bin/ is in PATH
+   • Examples: generate-script, docker-manager, dotfiles
+
+SCRIPT ACTIONS
+--------------
+Available actions for each script:
+
+VIEW (v)        Display script contents with syntax highlighting
+EDIT (e)        Open script in your configured editor
+EXECUTE (x)     Run the script with proper environment
+INFO (i)        Show script metadata and documentation
+HELP (h)        Display script-specific help if available
+
+CREATING NEW SCRIPTS
+---------------------
+Use the "Generate New Script" option or run:
+   $ generate-script
+
+This will create a new script following the standard template with:
+   • Proper error handling and logging
+   • Help system integration  
+   • Configuration file support
+   • Consistent styling and structure
+
+SCRIPT TEMPLATES
+----------------
+Available templates:
+   • bash       - Functional shell scripting
+   • python     - Object-oriented Python
+   • typescript - Type-safe TypeScript
+   • javascript - Modern Node.js
+
+EXECUTION ENVIRONMENT
+---------------------
+Scripts run with:
+   • Proper PATH including dotfiles/bin
+   • Access to shared helper functions
+   • Color output support
+   • Error handling and cleanup
+
+Navigation: 'b' to go back, 'q' to quit, 'r' to refresh
+EOF
+}
+
+function show_config_help() {
+    cat << 'EOF'
+╭─────────────────────────────────────────────────────────────────╮
+│                   CONFIGURATION MANAGEMENT HELP                 │
+╰─────────────────────────────────────────────────────────────────╯
+
+CONFIGURATION STRUCTURE
+------------------------
+Configurations are organized by application and purpose:
+
+SHELL CONFIGURATION
+   .zshrc              Main shell configuration file
+   core/               Shell utilities and core functions
+   aliases/            Command aliases organized by category
+   
+APPLICATION CONFIGS  
+   packages/git/       Git configuration and settings
+   packages/wezterm/   Terminal emulator configuration
+   packages/*/         Other application-specific configs
+
+ALIAS MANAGEMENT
+----------------
+Aliases are organized by category in aliases/:
+   
+   dev.sh              Development tools and shortcuts
+   git.sh              Git command aliases
+   system.sh           System administration aliases
+   drizzle.sh          Database and ORM shortcuts
+   fzf.sh              Fuzzy finder integrations
+
+CONFIGURATION ACTIONS
+---------------------
+EDIT (e)        Open configuration file in editor
+VIEW (v)        Display current configuration
+BACKUP (b)      Create timestamped backup
+RESTORE (r)     Restore from backup
+RELOAD (l)      Reload configuration (for shell configs)
+VALIDATE (c)    Check configuration syntax
+
+STOW INTEGRATION
+----------------
+Configurations use GNU Stow for symlink management:
+   
+   $ stow git          Link git configuration
+   $ stow zsh          Link shell configuration  
+   $ stow -D git       Unlink git configuration
+   $ stow -R git       Relink git configuration
+
+BACKUP AND RESTORE
+------------------
+Automatic backups are created before making changes:
+   • Timestamped backup files
+   • Stored in ~/.config/dotfiles/backups/
+   • Easy restoration from interface
+
+EDITING WORKFLOW
+----------------
+1. Select configuration to edit
+2. Automatic backup is created
+3. Editor opens with current config
+4. Changes are validated on save
+5. Option to reload affected applications
+
+Navigation: 'b' to go back, 'q' to quit, 'r' to refresh
+EOF
+}
+
+# Add other help functions for symlinks and packages...
+function show_symlinks_help() {
+    echo "Symlink management help - Coming soon!"
+}
+
+function show_packages_help() {
+    echo "Package management help - Coming soon!"
+}
